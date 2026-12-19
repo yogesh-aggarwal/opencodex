@@ -1138,6 +1138,15 @@ compaction item is preserved, while an `ocx1:` summary is decoded into replaceme
 Failed or incomplete fallback turns return an error instead of replacement history. Other
 native compact statuses retain their existing handling.
 
+For xAI reasoning-decrypt refusals on `/v1/responses/compact`, OpenCodex returns the original 400
+without an automatic retry, whether or not the response carries `x-should-retry: false`, and
+remembers only the reasoning ciphertext fragments sent in that attempt for the same thread and
+serving identity. A later fresh compact request removes matching reasoning ciphertext and its item
+IDs before sending, preserving unrelated reasoning, summaries, tool pairs and opaque compaction
+items. If no readable continuation remains (the synthetic routed compaction prompt does not count),
+it returns HTTP 400 `context_length_exceeded` with advice to resume on the original provider or
+start from a readable summary.
+
 Codex names a bare OpenAI-family model (for example `gpt-5.6-sol`) for its compaction turns
 regardless of which provider the operator routes ordinary turns to. Ordinary requests reserve
 such ids for the canonical `openai` provider. On the compaction surface only — `POST
@@ -1177,6 +1186,7 @@ Native compact responses are buffered with a separate 32 MiB maximum, including 
 | Status | Type or code | Meaning |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | Invalid JSON/body shape or missing model |
+| 400 | `context_length_exceeded` | No readable continuation remains after compact reasoning-memo filtering; resume on the original provider or start from a readable summary |
 | 404 | `invalid_request_error` | The requested model cannot be routed |
 | 499 | `client_cancelled` | The client cancelled while forwarding or buffering |
 | 502 | `compact_response_too_large` | Native compact output exceeded 32 MiB |

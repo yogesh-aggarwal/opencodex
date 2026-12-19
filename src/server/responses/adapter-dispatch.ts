@@ -96,13 +96,7 @@ import {
   rotateAntigravityAccountOnAuthRefusal,
   rotateAntigravityAccountOnUpstreamFault,
 } from "../../oauth/generic-account-failover";
-import {
-  attemptOpaqueBlobRecovery,
-  consoleGoUploadRejectionBody,
-  CONSOLE_GO_UPLOAD_RETRY_DELAY_MS,
-  refusedReasoningEffortDowngrade,
-  anthropicFastRefused,
-} from "./core-opaque-recovery";
+import { attemptOpaqueBlobRecovery, captureReasoningReplayAttempt, rememberVetoedReasoningCiphertextRejection, consoleGoUploadRejectionBody, CONSOLE_GO_UPLOAD_RETRY_DELAY_MS, refusedReasoningEffortDowngrade, anthropicFastRefused, type ReasoningReplayAttempt } from "./core-opaque-recovery";
 import { createAnthropicThinkingRecovery } from "./anthropic-thinking-recovery";
 import { shouldAttemptImageTierRetry } from "../image-retry";
 import { isTransientConsoleGoUploadRejection } from "../../providers/opencode-zen-rate-limit";
@@ -382,6 +376,11 @@ export async function prepareAdapterExchange(
     ? createPacedDispatchGuard(parsed, undefined, admissionState.authCtx, options.codexAuthPolicy ?? config,
       route.modelId, options.admission, options.visionDescribeTerminal === true) : undefined;
   type CredentialReplay = ReturnType<typeof transportState.createCredentialReplayAttempt>;
+  const reasoningReplayAttempts = new WeakMap<Response, ReasoningReplayAttempt>();
+  const captureSendAttempt = (request: AdapterRequest) => parsed._compactionRequest === true
+    ? captureReasoningReplayAttempt(parsed, request.body)
+    : undefined;
+  const initialReplayAttempt = captureSendAttempt(builtInitialRequest);
   transportState.sameTargetRequest = builtInitialRequest;
   transportState.sameTargetParsed = parsed;
   transportState.sameTargetToken = transportState.transportToken;
@@ -442,6 +441,7 @@ export async function prepareAdapterExchange(
             beforeDispatch: dispatchGuard(),
           }),
         }));
+      if (initialReplayAttempt) reasoningReplayAttempts.set(upstreamResponse, initialReplayAttempt);
       } finally { producer?.close(); }
     } else {
       // #1851 scope guard: transient-5xx retry on this generic adapter path is opt-in for
@@ -558,6 +558,7 @@ export async function prepareAdapterExchange(
             : {}),
         },
       ); } finally { compactPrepaid?.release(); }
+      if (initialReplayAttempt) reasoningReplayAttempts.set(upstreamResponse, initialReplayAttempt);
     }
   } catch (err) {
     cleanupUpstreamAbort();
@@ -703,6 +704,7 @@ export async function prepareAdapterExchange(
         transportState.sameTargetToken = transportState.transportToken;
       }
       refreshRequestToolAliases(retryRequest);
+      const retryReplayAttempt = captureSendAttempt(retryRequest);
       const retryEstimate = typeof retryRequest.usageLog?.inputTokens === "number"
         ? retryRequest.usageLog.inputTokens
         : undefined;
@@ -755,7 +757,9 @@ export async function prepareAdapterExchange(
                 }),
               });
             });
-            return await observeResponsesRecoveryResponse(response, upstream.signal);
+            const observed = await observeResponsesRecoveryResponse(response, upstream.signal);
+            if (retryReplayAttempt) reasoningReplayAttempts.set(observed, retryReplayAttempt);
+            return observed;
             } finally { producer?.close(); }
           }
           // An opted-in 5xx ladder spends only the remainder of this request's budget.
@@ -834,7 +838,9 @@ export async function prepareAdapterExchange(
             if (parsed._anthropicImageOwner && sendBudgetState.adapterSendBudget?.spendEnforced) {
               bindAdapterResponseSpend(response, refetchReporter?.recordUsage);
             }
-            return await observeResponsesRecoveryResponse(response, upstream.signal);
+            const observed = await observeResponsesRecoveryResponse(response, upstream.signal);
+            if (retryReplayAttempt) reasoningReplayAttempts.set(observed, retryReplayAttempt);
+            return observed;
           } finally {
             // Refund only a reservation whose send never reached its admission boundary.
             // A used or externally settled permit ignores this.
@@ -983,6 +989,21 @@ export async function prepareAdapterExchange(
    const { triedKeyPoolKeys } = transportState;
    recovery: for (;;) {
       await observeResponsesRecoveryResponse(upstreamResponse, upstream.signal);
+      if (parsed._compactionRequest === true) {
+        const attempt = reasoningReplayAttempts.get(upstreamResponse);
+        if (attempt) {
+          reasoningReplayAttempts.delete(upstreamResponse);
+          if (upstreamResponse.status === 400) {
+            const matched = await rememberVetoedReasoningCiphertextRejection({
+              response: upstreamResponse,
+              outboundBody: attempt.outboundBody,
+              parsed: attempt.parsed,
+              signal: upstream.signal,
+            });
+            if (matched) break recovery;
+          }
+        }
+      }
       await rejectAnthropicPerMessageEffort(parsed, upstreamResponse, upstream.signal);
       const modelRotation = isAutomaticReplayBlocked(upstreamResponse) ? undefined : await antigravityDenial.recover(upstreamResponse,
         transportState.replayOAuthCredentialSnapshot ?? transportState.sentOAuthSnapshot, {
@@ -1951,6 +1972,7 @@ export async function prepareAdapterExchange(
     }
   }
 
+  reasoningReplayAttempts.delete(upstreamResponse);
   bindAnthropicRejectionResponse(transportState.sameTargetRequest, upstreamResponse);
   cancelBodyOnAbort(upstreamResponse.body, upstream.signal);
 

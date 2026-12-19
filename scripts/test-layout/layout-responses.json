@@ -29,6 +29,7 @@
   "responses-combo-estimated-usage-spend.test.ts": "responses",
   "responses-combo-unavailable-cause.test.ts": "responses",
   "responses-combo-video-hop.test.ts": "responses",
+  "responses-compact-xai-ciphertext-veto-memo.test.ts": "responses",
   "responses-compaction-code-mode-cache.test.ts": "responses",
   "responses-compaction-preturn-429-fallback.test.ts": "responses",
   "responses-configuration-update-effort-log.test.ts": "responses",

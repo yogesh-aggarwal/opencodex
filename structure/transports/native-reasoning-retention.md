@@ -37,6 +37,20 @@ Account retention is experimental forwarding permission, not evidence that the b
 
 Only reasoning `encrypted_content` is covered. On ordinary Responses turns, the separate native compaction flag replaces opaque compaction items with a note on any known serving identity change, including a model-only change. With matching or unresolved provenance, and no other request-wide cleanup (a remembered opaque-blob rejection, its recovery retry, an account-change cleanup that removes continuation state, or a compaction or hard-lock fallback outside the credential domain), the destination capability governs whether opaque compaction items are forwarded. Direct native `/v1/responses/compact` follows its own compaction rules. API-key providers, arbitrary forward aliases and translated destinations receive no new reasoning retention permission. The configuration and management surface is described above.
 
+Compact replay reuses the same bounded rejection store. `src/server/responses/compact.ts` binds the
+replay scope against the compact body actually serialized for each native gateway attempt, and
+`src/server/responses/adapter-dispatch.ts` snapshots the bound scope and serialized body for each
+routed compact attempt; the terminal xAI decrypt refusal is recorded from that request-local attempt
+before the response body is consumed. The first refusal is returned with its original status,
+headers and error mapping, with or without `x-should-retry: false` and without an automatic resend.
+A fresh independent compact request applies the selective memo after final route binding and before
+serialization, removing only matching reasoning ciphertext and their item IDs while preserving
+summaries, ordering, text, tool pairs, unrelated reasoning and opaque compaction items. Blanket
+memos keep their existing wider stripping. When memo removal leaves no readable continuation
+(excluding the synthetic routed compaction prompt and reasoning content the destination blanks),
+the request returns HTTP 400 `context_length_exceeded` advising to resume on the original provider
+or start from a readable summary. Coverage: `tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
+
 ## Combo tool-loop continuation
 
 A combo picks a target per request, but a tool loop spans several requests that form one assistant turn. Re-picking between them handed DeepSeek a GPT-issued `function_call` with no reasoning item, which its thinking mode refuses with HTTP 400 (#7298). Two layers make a mid-loop switch safe.

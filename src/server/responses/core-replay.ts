@@ -1,4 +1,5 @@
 import { bindAnthropicRejectionPolicy } from "../../adapters/anthropic-rejection-memo";
+import { decodeCompactionSummary, isCompactionItemType } from "../../responses/compaction";
 import { getReasoningReplayOpaqueBlobRejection, reasoningCiphertextFingerprint } from "../../responses/reasoning-replay-cache";
 import type {
   OcxProviderContinuationOwner,
@@ -35,7 +36,7 @@ import type { CodexAuthContext } from "../../codex/auth-context";
 import { thoughtSignatureReplaySalt } from "../../responses/thought-signature-replay";
 import { randomUUID } from "node:crypto";
 import { requiresPlaintextReasoningReplay } from "../../adapters/openai-responses/passthrough";
-import { isCanonicalOpenAiForwardProvider } from "../../providers/openai-tiers";
+import { destinationDecodesNativeCompactionBlob, isCanonicalOpenAiForwardProvider } from "../../providers/openai-tiers";
 
 /**
  * Adapters whose continuation state must survive Codex's store:false requests.
@@ -111,6 +112,13 @@ export function providerContinuationDestinationIdentity(
 }
 
 
+export interface RouteReasoningReplayBinding {
+  /** A selective refusal memo matched and removed at least one reasoning fragment. */
+  readonly selectiveRejectedReasoning: boolean;
+  /** Compact history has no readable continuation left after selective memo removal. */
+  readonly compactReadableHistoryLost: boolean;
+}
+
 export function bindRouteReasoningReplayScope(args: {
   parsed: OcxParsedRequest;
   providerName: string;
@@ -119,7 +127,9 @@ export function bindRouteReasoningReplayScope(args: {
   oauthCredentialSnapshot?: Pick<OAuthAccessSnapshot, "accountId" | "generation">;
   codexAuthContext?: CodexAuthContext;
   forwardHeaders?: Headers;
-}): void {
+  /** Direct native compact forwards without the parser's `_compactionRequest` marker. */
+  compactReplay?: boolean;
+}): RouteReasoningReplayBinding {
   const { parsed, providerName, provider, adapterName } = args;
   const replayIdentity = routeReasoningReplayIdentity({
     ...args,
@@ -181,22 +191,53 @@ export function bindRouteReasoningReplayScope(args: {
   }
   const rejectionMemo = getReasoningReplayOpaqueBlobRejection(parsed._reasoningReplayScope);
   bindAnthropicRejectionPolicy(parsed, adapterName === "anthropic" ? rejectionMemo : undefined);
+  let selectiveRejectedReasoning = false;
+  let memoStrippedReplayState = false;
   if (adapterName !== "anthropic" && rejectionMemo?.mode === "selective") {
     // Only the vetoed-refusal memo is selective on this route (#9701): leave out exactly the
     // ciphertext this serving identity refused, and keep reasoning it minted later.
     const refused = rejectionMemo.fingerprints;
-    stripNativeReasoningBlobs(parsed, blob => refused.has(reasoningCiphertextFingerprint(blob)));
+    selectiveRejectedReasoning = stripNativeReasoningBlobs(parsed, blob => refused.has(reasoningCiphertextFingerprint(blob)));
+    memoStrippedReplayState = selectiveRejectedReasoning;
   } else if (reasoningReplayOpaqueBlobRejectionMemoized(parsed._reasoningReplayScope)) {
     if (adapterName !== "anthropic" || rejectionMemo?.mode !== "selective") parsed._stripReasoningEncryptedContent = true;
     parsed._stripNativeCompactionEncryptedContent = true;
     parsed._dropForeignReasoningItemIds = true;
+    memoStrippedReplayState = bodyCarriesMemoStrippableReplayState(parsed._rawBody);
   }
   // Stripping is authoritative: nothing retained remains to be refused.
   if (parsed._stripReasoningEncryptedContent === true) delete parsed._nativeReasoningRetainedAcrossRoute;
   bindProviderContinuationForRoute(parsed, continuationOwner);
+  const compactReadableHistoryLost = (args.compactReplay === true || parsed._compactionRequest === true)
+    && !isCanonicalOpenAiForwardProvider(args.provider)
+    && memoStrippedReplayState
+    && !hasReadableCompactContinuation(parsed._rawBody, {
+      destinationDecodesNativeCompaction: destinationDecodesNativeCompactionBlob(args.provider)
+        && parsed._stripReasoningEncryptedContent !== true
+        && parsed._stripNativeCompactionEncryptedContent !== true,
+      preserveReasoningContent: args.provider.preserveResponsesReasoningContent === true,
+    });
+  return { selectiveRejectedReasoning, compactReadableHistoryLost };
 }
 
-function stripNativeReasoningBlobs(parsed: OcxParsedRequest, rejected: (blob: string) => boolean): void {
+function bodyCarriesMemoStrippableReplayState(body: unknown): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const input = (body as { input?: unknown }).input;
+  if (!Array.isArray(input)) return false;
+  return input.some(item => {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return false;
+    const record = item as Record<string, unknown>;
+    if (record.type === "reasoning") {
+      return (typeof record.encrypted_content === "string" && record.encrypted_content.length > 0)
+        || (typeof record.id === "string" && record.id.length > 0);
+    }
+    return typeof record.type === "string" && isCompactionItemType(record.type)
+      && typeof record.encrypted_content === "string" && record.encrypted_content.length > 0;
+  });
+}
+
+function stripNativeReasoningBlobs(parsed: OcxParsedRequest, rejected: (blob: string) => boolean): boolean {
+  let changed = false;
   const input = (parsed._rawBody as { input?: unknown } | undefined)?.input;
   if (Array.isArray(input)) {
     for (let i = 0; i < input.length; i++) {
@@ -209,6 +250,7 @@ function stripNativeReasoningBlobs(parsed: OcxParsedRequest, rejected: (blob: st
         delete copy.encrypted_content;
         delete copy.id;
         input[i] = copy;
+        changed = true;
       }
     }
   }
@@ -226,9 +268,83 @@ function stripNativeReasoningBlobs(parsed: OcxParsedRequest, rejected: (blob: st
         delete reasoning.id;
         part.signature = JSON.stringify(reasoning);
         delete part.itemId;
+        changed = true;
       } catch { /* A provider signature is not the parser's JSON carrier. */ }
     }
   }
+  return changed;
+}
+
+function nonEmptyReadableText(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+function readableContent(value: unknown): boolean {
+  if (nonEmptyReadableText(value)) return true;
+  if (!Array.isArray(value)) return false;
+  for (const part of value) {
+    if (!part || typeof part !== "object" || Array.isArray(part)) continue;
+    const record = part as Record<string, unknown>;
+    if (record.type === "encrypted_content") continue;
+    if (nonEmptyReadableText(record.text)) return true;
+    if (nonEmptyReadableText(record.image_url) || nonEmptyReadableText(record.file_id)
+      || nonEmptyReadableText(record.url) || typeof record.audio_url === "string" && record.audio_url.length > 0) return true;
+    if (typeof record.type === "string" && [
+      "input_image", "input_file", "input_audio", "output_image", "image", "audio", "file",
+    ].includes(record.type)) return true;
+  }
+  return false;
+}
+
+/**
+ * Whether a compact input retains any readable continuation after reasoning memo filtering.
+ * Synthetic routed-compaction controls do not count; opaque compaction blobs count only when
+ * this destination can decode them, because otherwise they reach the provider as a note.
+ */
+export function hasReadableCompactContinuation(
+  body: unknown,
+  options: { destinationDecodesNativeCompaction: boolean; preserveReasoningContent: boolean },
+): boolean {
+  if (!body || typeof body !== "object" || Array.isArray(body)) return false;
+  const input = (body as { input?: unknown }).input;
+  if (typeof input === "string") return nonEmptyReadableText(input);
+  if (!Array.isArray(input)) return true;
+  for (const item of input) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue;
+    const record = item as Record<string, unknown>;
+    const type = typeof record.type === "string" ? record.type : ("role" in record ? "message" : undefined);
+    if (type === "compaction_trigger" || type === "additional_tools" || type === "configuration_update") continue;
+    if (type === "reasoning") {
+      if (readableContent(record.summary)
+        || (options.preserveReasoningContent && readableContent(record.content))) return true;
+      continue;
+    }
+    if (type !== undefined && isCompactionItemType(type)) {
+      const encrypted = typeof record.encrypted_content === "string" ? record.encrypted_content : undefined;
+      if (encrypted !== undefined) {
+        const decoded = decodeCompactionSummary(encrypted);
+        if (decoded !== null ? decoded.trim().length > 0 : options.destinationDecodesNativeCompaction) return true;
+      }
+      continue;
+    }
+    if (type === "message" || type === "agent_message") {
+      if (readableContent(record.content)) return true;
+      continue;
+    }
+    if (type === "function_call" || type === "custom_tool_call" || type === "local_shell_call"
+      || type === "shell_call" || type === "apply_patch_call" || type === "computer_call") {
+      if (nonEmptyReadableText(record.name) || nonEmptyReadableText(record.arguments)
+        || nonEmptyReadableText(record.input) || nonEmptyReadableText(record.call_id)) return true;
+      continue;
+    }
+    if (type === "function_call_output" || type === "custom_tool_call_output") {
+      if (readableContent(record.output) || nonEmptyReadableText(record.call_id)) return true;
+      continue;
+    }
+    if (readableContent(record.content) || readableContent(record.output) || nonEmptyReadableText(record.text)) return true;
+    if (type !== undefined) return true;
+  }
+  return false;
 }
 
 export function nativeReasoningOwnerForRoute(args: {

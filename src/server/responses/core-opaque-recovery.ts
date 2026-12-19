@@ -575,26 +575,53 @@ function reasoningCiphertexts(input: unknown[] | undefined): Set<string> | undef
  * The caller still returns the original failure; a later request the client sends on its own then
  * leaves out exactly those fragments. Nothing here sends anything (#9701).
  */
+export interface ReasoningReplayAttempt {
+  readonly outboundBody: string | undefined;
+  readonly parsed: Pick<OcxParsedRequest, "_reasoningReplayScope">;
+}
+
+/**
+ * Snapshot the exact replay scope and serialized body for one physical send attempt. A later
+ * credential or route rotation mutates the live parsed scope, so a terminal refusal must use the
+ * identity that actually sent the bytes instead of the current route.
+ */
+export function captureReasoningReplayAttempt(
+  parsed: Pick<OcxParsedRequest, "_reasoningReplayScope">,
+  outboundBody: unknown,
+): ReasoningReplayAttempt {
+  const scope = parsed._reasoningReplayScope;
+  const snapshot = scope
+    ? { ...scope, ...(scope.current ? { current: { ...scope.current } } : {}) }
+    : undefined;
+  return {
+    outboundBody: typeof outboundBody === "string" ? outboundBody : undefined,
+    parsed: snapshot ? { _reasoningReplayScope: snapshot } : {},
+  };
+}
+
 export async function rememberVetoedReasoningCiphertextRejection(args: {
   response: Response;
   outboundBody: string | undefined;
-  parsed: OcxParsedRequest;
+  parsed: Pick<OcxParsedRequest, "_reasoningReplayScope">;
   signal: AbortSignal;
-}): Promise<void> {
-  const scope = args.parsed._reasoningReplayScope;
-  if (args.response.status !== 400 || !scope) return;
-  const blobs = reasoningCiphertexts(outboundResponsesInput(args.outboundBody));
-  if (!blobs) return;
+}): Promise<boolean> {
+  if (args.response.status !== 400) return false;
   let text: string;
   try {
     const body = await readBoundedResponseBody(args.response.clone(), { signal: args.signal });
-    if (!body.displaySafe || body.truncated) return;
+    if (!body.displaySafe || body.truncated) return false;
     text = body.text;
   } catch {
-    return;
+    return false;
   }
-  if (!isXaiReasoningDecryptRejection(text)) return;
-  rememberReasoningReplayOpaqueBlobRejection(scope, new Set(Array.from(blobs, reasoningCiphertextFingerprint)), "veto");
+  if (!isXaiReasoningDecryptRejection(text)) return false;
+  const scope = args.parsed._reasoningReplayScope;
+  if (!scope) return true;
+  const blobs = reasoningCiphertexts(outboundResponsesInput(args.outboundBody));
+  if (blobs) {
+    rememberReasoningReplayOpaqueBlobRejection(scope, new Set(Array.from(blobs, reasoningCiphertextFingerprint)), "veto");
+  }
+  return true;
 }
 
 

@@ -350,6 +350,8 @@ değiştirme geçmişini döndürür.
 | Kurallı ChatGPT veya resmi OpenAI rotası | İsteği çözümlenen hesap ve model kimlik doğrulamasıyla yerel `/responses/compact` uç noktasına iletir |
 | Diğer yönlendirilen model | Bir `compaction_trigger` ile dahili, akışsız, araçsız bir sıkıştırma turu çalıştırır; `encrypted_content`'i bir `ocx1:` zarfı olan tam olarak bir sentetik `compaction` öğesi gerektirir; bu özeti v1 değiştirme geçmişine çözer |
 
+`/v1/responses/compact` üzerinde xAI akıl yürütmeyi çözemezse OpenCodex, `x-should-retry: false` olsun ya da olmasın otomatik yeniden deneme yapmadan özgün 400'ü döndürür ve yalnızca o denemede gönderilen akıl yürütme şifreli metin parçalarını aynı iş parçacığı ve hizmet kimliği için hatırlar. Sonraki yeni sıkıştırma isteği göndermeden önce eşleşen akıl yürütme şifreli metnini ve öğe kimliklerini kaldırır; ilgisiz akıl yürütme, özetler, araç çiftleri ve opak sıkıştırma öğelerini korur. Okunabilir devam kalmazsa (yönlendirilen sıkıştırmanın sentetik istemi sayılmaz), özgün sağlayıcıda devam etme veya okunabilir bir özetten başlama önerisiyle HTTP 400 `context_length_exceeded` döndürür.
+
 Yerel sıkıştırma yanıtları, bildirilen `Content-Length` değeri sınırı zaten aşan
 yanıtlar da dahil olmak üzere maksimum 32 MiB ile arabelleğe alınır.
 Sıkıştırmaya özgü hatalar şunları içerir:
@@ -357,6 +359,7 @@ Sıkıştırmaya özgü hatalar şunları içerir:
 | Durum | Tip veya kod | Anlamı |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | Geçersiz JSON/gövde şekli veya eksik model |
+| 400 | `context_length_exceeded` | Sıkıştırma akıl yürütme notu filtresinden sonra okunabilir devam kalmadı; özgün sağlayıcıda devam edin veya okunabilir bir özetten başlayın |
 | 404 | `invalid_request_error` | İstenen model yönlendirilemez |
 | 499 | `client_cancelled` | İstemci iletme veya arabelleğe alma sırasında iptal etti |
 | 502 | `compact_response_too_large` | Yerel sıkıştırma çıktısı 32 MiB'yi aştı |

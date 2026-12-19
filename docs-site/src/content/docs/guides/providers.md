@@ -142,12 +142,18 @@ For xAI Responses requests, OpenCodex removes the unsupported `output.encrypted_
 from `include`, including on the [US regional endpoint](https://docs.x.ai/developers/advanced-api-usage/regions).
 Other include entries are preserved; an empty result omits the field. Other providers are unaffected.
 
-If xAI returns HTTP 400 because it cannot decrypt earlier reasoning and disallows a retry,
-OpenCodex returns the error without resending. On your next request in the same thread to the
-same destination, model and account, it omits only matching reasoning fragments and their IDs.
-It remembers up to 256 distinct fingerprints for five minutes. If adding a refusal would exceed
-that limit, it keeps the previous selection unchanged, so the same error may recur.
-Compaction errors do not create these entries.
+If xAI returns HTTP 400 because it cannot decrypt earlier reasoning, OpenCodex returns the error
+without automatically resending it. This applies to ordinary Responses requests and to
+`/v1/responses/compact` — including routed compaction, an opt-in native compact gateway, and the
+native 404 fallback — whether or not the response carries `x-should-retry: false`. On your next
+independent request in the same thread to the same destination, model and account, OpenCodex omits
+only matching reasoning fragments and their IDs; summaries, tool pairs, unrelated reasoning and
+opaque compaction items are preserved. It remembers up to 256 distinct fingerprints for five minutes.
+If adding a refusal would exceed that limit, it keeps the previous selection unchanged, so the same
+error may recur. If filtering leaves no readable continuation for compaction (the synthetic routed
+compaction prompt does not count), compact returns HTTP 400 `context_length_exceeded` and advises
+resuming on the original provider or starting from a readable summary. A compaction-blob decode
+refusal, another status or another wording does not create these entries.
 
 ## Auth modes
 

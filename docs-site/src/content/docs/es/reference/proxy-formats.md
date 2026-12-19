@@ -648,11 +648,14 @@ Decompressed request body exceeds 268435456 bytes [measurement=decoded_lower_bou
 
 El sufijo contiene solo una categoría fija y un valor de byte numérico finito. Los cuerpos rechazados no se leen ni se inflan más, se analizan para el recuento de artículos o se retienen para el diagnóstico. Los errores heredados sin procedencia de medición retienen el mensaje de solo límite. El oyente de Bun puede rechazar un cuerpo recibido que supera el límite antes de que se ejecute el diagnóstico de la aplicación, por lo que no cada 413 lleva este sufijo. Un diagnóstico de límite inferior no puede establecer el tamaño completo de la carga útil compacta. El límite de admisión y el comportamiento de reintento no cambian.
 
+En las solicitudes `/v1/responses/compact`, un rechazo de descifrado de razonamiento de xAI devuelve el 400 original sin reintento automático, lleve o no `x-should-retry: false`, y solo recuerda los fragmentos de contenido cifrado de razonamiento enviados en ese intento para el mismo hilo e identidad de servicio. Una solicitud de compactación nueva posterior elimina antes del envío el contenido cifrado coincidente y sus identificadores, y conserva otro razonamiento, resúmenes, pares de herramientas y elementos de compactación opacos. Si no queda una continuación legible (el prompt sintético de la compactación enrutada no cuenta), devuelve HTTP 400 `context_length_exceeded` con indicación de reanudar en el proveedor original o empezar desde un resumen legible.
+
 Las respuestas compactas nativas se almacenan en búfer con un máximo separado de 32 MiB, incluidas las respuestas cuyos `Content-Length` declarados ya exceden el límite. Los fallos específicos de los compactos incluyen:
 
 | Situación | Tipo o código | Descripción |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | Inválido JSON /forma del cuerpo o modelo faltante |
+| 400 | `context_length_exceeded` | No queda ninguna continuación legible tras el filtrado por memo de razonamiento de compactación; reanude en el proveedor original o empiece desde un resumen legible |
 | 404 | `invalid_request_error` | El modelo solicitado no se puede enrutar |
 | 499 | `client_cancelled` | El cliente canceló mientras reenviaba o almacenaba búfer |
 | 502 | `compact_response_too_large` | La salida compacta nativa superó los 32 MiB |

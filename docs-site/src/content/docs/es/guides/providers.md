@@ -78,12 +78,19 @@ Solo una finalización exitosa y no vacía recuerda el rechazo de esa conversaci
 
 En las solicitudes Responses de xAI, OpenCodex elimina de `include` la entrada no admitida `output.encrypted_content`, también en el [endpoint regional de EE. UU.](https://docs.x.ai/developers/advanced-api-usage/regions). Conserva las demás entradas; si no queda ninguna, omite el campo. Los demás proveedores no se ven afectados.
 
-Si xAI devuelve un error HTTP 400 porque no puede descifrar un razonamiento anterior y prohíbe
-el reintento, OpenCodex devuelve el error sin repetir la solicitud. En tu siguiente solicitud
-del mismo hilo, con el mismo destino, modelo y cuenta, omite solo los fragmentos coincidentes
-y sus identificadores. Conserva hasta 256 huellas distintas durante cinco minutos. Si el nuevo
-rechazo supera ese límite, mantiene la selección anterior y el error puede repetirse.
-Los errores de compactación no generan estas entradas.
+Si xAI devuelve un error HTTP 400 porque no puede descifrar un razonamiento anterior, OpenCodex
+devuelve el error sin reenviarlo automáticamente. Esto se aplica a las solicitudes Responses
+ordinarias y a `/v1/responses/compact` —incluidas la compactación enrutada, una pasarela nativa
+opt-in y el respaldo nativo tras un 404—, tanto si la respuesta lleva `x-should-retry: false` como
+si no. En tu siguiente solicitud independiente del mismo hilo, con el mismo destino, modelo y
+cuenta, OpenCodex omite solo los fragmentos de razonamiento coincidentes y sus identificadores;
+conserva resúmenes, pares de herramientas, razonamiento no relacionado y elementos de compactación
+opacos. Recuerda hasta 256 huellas distintas durante cinco minutos. Si añadir un rechazo supera ese
+límite, mantiene la selección anterior y el error puede repetirse. Si el filtrado deja sin
+continuación legible a la compactación (el prompt sintético de la compactación enrutada no cuenta),
+la compactación devuelve HTTP 400 `context_length_exceeded` y aconseja reanudar en el proveedor
+original o empezar desde un resumen legible. Un rechazo de decodificación de blob de compactación,
+otro estado u otro texto no generan estas entradas.
 
 <a id="auth-modes"></a>
 

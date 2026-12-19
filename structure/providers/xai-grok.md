@@ -65,12 +65,22 @@ A thread switched to Grok can replay reasoning `encrypted_content` another provi
 serving record proves the switch. xAI refuses it before inference with HTTP 400
 `{"code":"invalid-argument","error":"Could not decrypt the provided encrypted_content..."}` and
 `x-should-retry: false`. The veto keeps that request from being resent, so the client receives the
-original 400. The passthrough remembers up to 256 distinct reasoning digests for five minutes per
-thread and serving identity. A client-initiated follow-up omits only matching fragments and their
-item IDs. If the observation or its union with a live selection cannot fit, the entire observation
+original 400. On `/v1/responses/compact`, the routed compact turn, a custom native gateway, and the
+native 404 fallback record the exact refusal against that send attempt's bound serving scope and
+actual serialized outbound body before the response body is consumed. The original status, headers,
+and error mapping are preserved whether or not `x-should-retry: false` is present, and no automatic
+compact resend is added. The passthrough and compact paths remember up to 256 distinct reasoning
+digests for five minutes per thread and serving identity. A client-initiated follow-up applies the
+existing selective memo after final route binding and before serialization, omitting only matching
+reasoning fragments and their item IDs while preserving summaries, tool pairs, unrelated reasoning,
+and opaque compaction items. If memo removal leaves no readable continuation (excluding the synthetic
+routed compaction prompt and reasoning content the destination blanks), compact returns HTTP 400
+`context_length_exceeded` advising to resume on the original provider or start from a readable
+summary. If the observation or its union with a live selection cannot fit, the entire observation
 is skipped. Existing entries keep their expiry. A veto cannot create or renew a blanket rejection.
 A compaction-blob refusal, another status or another wording records nothing. Coverage comes from
-`tests/responses/responses-xai-ciphertext-veto-memo.test.ts`.
+`tests/responses/responses-xai-ciphertext-veto-memo.test.ts` and
+`tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
 
 ### Reasoning-model sampling parameters
 

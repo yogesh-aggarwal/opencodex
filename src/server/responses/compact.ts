@@ -162,6 +162,11 @@ import { dropResponsesReasoningInputItems } from "../../adapters/openai-response
 import { requiresPlaintextReasoningReplay } from "../../adapters/openai-responses/passthrough";
 import { destinationDecodesNativeCompactionBlob, isOpenAiOperatedResponsesDestination } from "../../providers/openai-tiers-destination";
 import { bindRouteReasoningReplayScope } from "./core-replay";
+import {
+  captureReasoningReplayAttempt,
+  rememberVetoedReasoningCiphertextRejection,
+  type ReasoningReplayAttempt,
+} from "./core-opaque-recovery";
 import { commitReasoningReplayServingIdentity } from "../../responses/reasoning-replay-cache";
 import { rewriteRoutedCustomToolsForUpstream, RoutedCustomToolCompatError, validateFinalCustomToolCompatibility } from "../../responses/custom-tool-compat";
 import { findInvalidRetainedCompactionEnvelope, InvalidRetainedCompactionEnvelopeError } from "../../responses/retained-compaction";
@@ -213,7 +218,7 @@ import { isLocalUpstream } from "../../lib/local-upstream";
 import { isRateLimitOrQuotaFailureMessage } from "../../lib/errors";
 import { isProxyError } from "../../lib/client-error-body";
 import { WORKFLOW_LOCAL_REFUSAL_HEADER } from "../../lib/workflow-budget";
-import { upstreamErrorCode } from "./context-overflow";
+import { compactReadableHistoryUnavailableResponse, upstreamErrorCode } from "./context-overflow";
 import { supportedLadderFor } from "../effort-policy";
 import {
   catalogModelSupportsServiceTier,
@@ -266,6 +271,13 @@ export {
   forgetCompactHandoffRoute,
   rememberCompactHandoffRoute,
 } from "./compact-handoff-route";
+
+class CompactReadableHistoryUnavailableError extends Error {
+  constructor() {
+    super("Compact history has no readable continuation after reasoning memo removal");
+    this.name = "CompactReadableHistoryUnavailableError";
+  }
+}
 
 export interface HandleResponsesCompactOptions {
   clientModelLabel?: ClientFacingModelLabel;
@@ -1045,6 +1057,7 @@ async function handleResponsesCompactInTurn(
       readCompactResponseBytes(upstream, signal, config.stallTimeoutSec);
     const retainCompactRetryResponse = (response: Response) =>
       retainPacedRetryResponse(response, req.signal, readCompactRetryBody);
+    const compactAttempts = new WeakMap<Response, ReasoningReplayAttempt>();
     const sendCompactAttempt = async (
       sendProvider: OcxProviderConfig,
       sendHeaders: Headers,
@@ -1070,25 +1083,38 @@ async function handleResponsesCompactInTurn(
         ? await compactDaybreakGuard(new Headers(wireHeaders), route.modelId, substituteMainCredential, sendAuthCtx, config, selectedModelId, admission)
         : isCanonicalOpenAiForwardProvider(sendProvider) ? createCodexAuthDispatchGuard(sendAuthCtx, config, selectedModelId, admission) : undefined;
       let requestedBlue = false;
-      const buildCompactSendBody = () => {
-        if (gatewayReplayParsed) bindRouteReasoningReplayScope({
-          parsed: gatewayReplayParsed, providerName: route.providerName, provider: sendProvider,
-          adapterName: sendProvider.adapter, codexAuthContext: sendAuthCtx, forwardHeaders: wireHeaders,
-        });
+      const buildCompactSendBody = (): { body: typeof compactBody; parsed?: OcxParsedRequest } => {
+        let boundParsed: OcxParsedRequest | undefined;
+        if (gatewayReplayParsed) {
+          const attemptBody = {
+            ...(compactBody as Record<string, unknown>),
+            ...(Array.isArray((compactBody as { input?: unknown }).input)
+              ? { input: [...(compactBody as { input: unknown[] }).input] }
+              : {}),
+          };
+          boundParsed = { ...gatewayReplayParsed, _rawBody: attemptBody } as OcxParsedRequest;
+          const binding = bindRouteReasoningReplayScope({
+            parsed: boundParsed, providerName: route.providerName, provider: sendProvider,
+            adapterName: sendProvider.adapter, codexAuthContext: sendAuthCtx, forwardHeaders: wireHeaders,
+            compactReplay: true,
+          });
+          if (binding.compactReadableHistoryLost) throw new CompactReadableHistoryUnavailableError();
+        }
         const requireSendPlaintextReasoning = !isOpenAiOperatedResponsesDestination(sendProvider)
           && requiresPlaintextReasoningReplay(sendProvider);
         // #8042: `ocx1:`/`ocx2:` are OpenCodex's own transparent envelopes, which no upstream can
         // decode, so canonical and official sends must lower them like ordinary turns do. `false`
         // leaves native blobs to the account-change scrub that already owns them on this path.
-        let replayBody = gatewayReplayParsed ? sanitizeReasoningInputContent(scrubOcxCompactionItems(
-          compactBody, destinationDecodesNativeCompactionBlob(sendProvider),
-          gatewayReplayParsed._stripReasoningEncryptedContent === true,
+        const replayInput = boundParsed ? boundParsed._rawBody : compactBody;
+        let replayBody = boundParsed ? sanitizeReasoningInputContent(scrubOcxCompactionItems(
+          replayInput, destinationDecodesNativeCompactionBlob(sendProvider),
+          boundParsed._stripReasoningEncryptedContent === true || boundParsed._stripNativeCompactionEncryptedContent === true,
         ), {
           preserveRawReasoningContent: !isOpenAiOperatedResponsesDestination(sendProvider)
             && sendProvider.preserveResponsesReasoningContent === true,
           dropNullContentChannel: !isOpenAiOperatedResponsesDestination(sendProvider),
-          stripEncryptedContent: gatewayReplayParsed._stripReasoningEncryptedContent === true || requireSendPlaintextReasoning,
-          dropForeignItemId: gatewayReplayParsed._dropForeignReasoningItemIds === true,
+          stripEncryptedContent: boundParsed._stripReasoningEncryptedContent === true || requireSendPlaintextReasoning,
+          dropForeignItemId: boundParsed._dropForeignReasoningItemIds === true,
           requirePlaintextReasoning: requireSendPlaintextReasoning,
         }) : scrubOcxCompactionItems(compactBody, destinationDecodesNativeCompactionBlob(sendProvider), false) as typeof compactBody;
         if (!isOpenAiOperatedResponsesDestination(sendProvider) && sendProvider.dropResponsesReasoningItems === true) {
@@ -1117,17 +1143,21 @@ async function handleResponsesCompactInTurn(
           && "cyber" in programs && programs.cyber === "daybreak_blue";
         if (nativeBlue && !requestedBlue) throw new CodexDaybreakSelectionError("The compact request lost its Daybreak Blue selection.");
         if (canonical) applyCodexRoutingHint(wireHeaders, { ...replayBody as Record<string, unknown>, model: route.modelId });
-        return replayBody;
+        return { body: replayBody as typeof compactBody, parsed: boundParsed };
       };
       let compactTier: ReturnType<typeof captureServiceTier>;
       let serializedCompactModel: string;
+      let lastSerializedAttempt: ReasoningReplayAttempt | undefined;
       const serializeCompactBody = () => {
-        const body = { ...buildCompactSendBody() as typeof compactBody, model: route.modelId };
+        const built = buildCompactSendBody();
+        const body = { ...built.body, model: route.modelId };
         const text = JSON.stringify(body);
         serializedCompactModel = body.model;
         compactTier = captureServiceTier(text, body);
+        lastSerializedAttempt = built.parsed ? captureReasoningReplayAttempt(built.parsed, text) : undefined;
         return text;
       };
+      if (gatewayReplayParsed) buildCompactSendBody();
       const doFetch = (upstreamRecovery?: UpstreamSendRecovery) => fetchWithHeaderTimeout(
         compactUrl,
         applyUpstreamRecoveryInit({
@@ -1210,6 +1240,10 @@ async function handleResponsesCompactInTurn(
         // Every real attempt response — including an intermediate 5xx the retry
         // wrapper replaces — proves the host was reached (#914 review).
         settleObservedCompactHostResponse();
+        if (lastSerializedAttempt) {
+          compactAttempts.set(res, lastSerializedAttempt);
+          lastSerializedAttempt = undefined;
+        }
         return res;
       });
       if (recovery === "single") return sendSingleCompactRecovery(sendBudget, spendTarget, compactTargetKey, errorDestinationLabel(compactUrl), doFetch);
@@ -1238,7 +1272,9 @@ async function handleResponsesCompactInTurn(
       if (nativeBlue && cause instanceof CodexDaybreakGrantError && !logCtx.daybreakProgramOutcome) {
         logCtx.daybreakProgramReason = "no_eligible_account";
       }
-      const response = (cause instanceof RoutedCustomToolCompatError
+      const response = (cause instanceof CompactReadableHistoryUnavailableError
+        ? compactReadableHistoryUnavailableResponse()
+        : cause instanceof RoutedCustomToolCompatError
         ? formatErrorResponse(400, "invalid_request_error", redactSecretString(cause.message))
         : cause instanceof InvalidRetainedCompactionEnvelopeError
         ? formatErrorResponse(400, "invalid_request_error", cause.message)
@@ -1657,6 +1693,16 @@ async function handleResponsesCompactInTurn(
     const bufferedResult = await bufferCompactResponseWithBytes(upstream, req.signal, config.stallTimeoutSec, isLocalUpstream(compactUrl));
     const buffered = bufferedResult.response;
     try {
+      const bufferedAttempt = compactAttempts.get(upstream);
+      if (gatewayReplayParsed && bufferedAttempt) {
+        await rememberVetoedReasoningCiphertextRejection({
+          response: buffered,
+          outboundBody: bufferedAttempt.outboundBody,
+          parsed: bufferedAttempt.parsed,
+          signal: req.signal,
+        });
+        compactAttempts.delete(upstream);
+      }
       const bufferedErrorText = buffered.ok
         ? ""
         : bufferedResult.bytes

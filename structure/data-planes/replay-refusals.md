@@ -189,10 +189,22 @@ A vetoed opaque-state refusal is never rebuilt or resent. For xAI's exact HTTP 4
 decrypt refusal, `rememberVetoedReasoningCiphertextRejection` in
 `src/server/responses/core-opaque-recovery.ts` records digests of the reasoning ciphertext that
 request sent, keyed to the thread and serving identity for five minutes, and the original failure
-is returned unchanged. A later request from the client omits only the recorded fragments and their
-IDs. An observation that cannot be stored selectively leaves any prior entry and its expiry unchanged.
-Other statuses and wordings record nothing. See
-[xAI ciphertext refusals](../providers/xai-grok.md#reasoning-ciphertext-refusal).
+is returned unchanged. The ordinary Responses passthrough and compact dispatch paths reuse it. Both
+compact paths — the native gateway send and the routed adapter-dispatch turn, including native 404
+fallback — couple the terminal refusal to a request-local attempt record holding the bound replay
+scope and actual serialized outbound body of that send before the response body is consumed.
+Compact treats the exact refusal as terminal with or without `x-should-retry: false`, preserves its
+first status, headers and error mapping, and performs no automatic resend. A later client request
+applies the selective memo after final route binding and before serialization, omitting only the
+recorded reasoning fragments and their item IDs while preserving summaries, tool pairs, unrelated
+reasoning and opaque compaction items. If memo removal leaves no readable continuation (excluding
+the synthetic routed compaction prompt and reasoning content the destination blanks), compact
+returns the established HTTP 400 `context_length_exceeded` context error advising to resume on the
+original provider or start from a readable summary. Blanket recovery memos keep their existing
+wider stripping. An observation that cannot be stored selectively leaves any prior entry and its
+expiry unchanged. Other statuses and wordings record nothing. See
+[xAI ciphertext refusals](../providers/xai-grok.md#reasoning-ciphertext-refusal) and
+`tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
 
 When an emergency compaction attempt carries a replay veto, compaction recovery publishes a
 fixed HTTP or buffered failed-terminal envelope with the applicable client retry directive. Only exact public error

@@ -109,6 +109,7 @@ import { recordAnthropicAccountQuotaFromHeadersForInstance, hasPassiveAccountQuo
 import { checkOutboundBodySize, describeOutboundBodyRefusal } from "./outbound-body-guard";
 import { formatErrorResponse } from "../../bridge";
 import { bindRouteReasoningReplayScope } from "./core-replay";
+import { compactReadableHistoryUnavailableResponse } from "./context-overflow";
 import { affinityLaneFromRequest, assignNativeLogConversationId, normalizeLogConversationId, sessionIdHeaderFromRequest } from "../request-log-conversation";
 import { redactSecretString } from "../../lib/redact";
 import { captureAccountAutoPauseAttempt } from "../../oauth/account-auto-pause";
@@ -1710,7 +1711,7 @@ export async function prepareResponsesTransport(
     delete logCtx.accountLogLabel;
   }
   adapter = resolveSelectionAdapter(adapterProvider, config.cacheRetention);
-  bindRouteReasoningReplayScope({
+  const replayBinding = bindRouteReasoningReplayScope({
     parsed,
     providerName: route.providerName,
     provider: adapterProvider,
@@ -1719,6 +1720,9 @@ export async function prepareResponsesTransport(
     codexAuthContext: admissionState.authCtx,
     forwardHeaders: requestState.selectedForwardHeaders,
   });
+  if (replayBinding.compactReadableHistoryLost) {
+    return compactReadableHistoryUnavailableResponse();
+  }
   assignNativeLogConversationId(logCtx, normalizeLogConversationId(parsed._cursorConversationId));
   if (!deferPhysicalAttribution) logCtx.providerAdapter = adapter.name;
   // Ordinary requests receive one durable attempt only after their final initial

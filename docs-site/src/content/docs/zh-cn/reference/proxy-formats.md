@@ -274,11 +274,14 @@ The custom v1 capability is independent of v2 `supportsNativeCompactionTrigger` 
 forwarding; cross-provider overrides remain portable. See the canonical
 [provider configuration](/reference/configuration/providers/) before opting in.
 
+在 `/v1/responses/compact` 上，如果 xAI 拒绝解密推理内容，OpenCodex 不会自动重试，而是原样返回 400（无论是否带有 `x-should-retry: false`），并且只针对同一线程和服务身份记住该次尝试中发送的推理密文片段。后续新的 compact 请求在发送前只移除匹配的推理密文及其项 ID，保留无关推理、摘要、工具调用对和不透明 compaction 项。如果过滤后不再有可读的延续内容（路由压缩的合成提示词不计入），则返回 HTTP 400 `context_length_exceeded`，并建议在原始提供商上继续或从可读摘要开始。
+
 原生 compact 响应会被缓冲，最大 32 MiB，即使其声明的 `Content-Length` 已经超过该限制也是如此。compact 专用失败包括：
 
 | 状态 | 类型或 code | 含义 |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | 非法的 JSON/主体形状或缺少 model |
+| 400 | `context_length_exceeded` | 压缩推理缓存过滤后没有可读的延续内容；请在原始提供商上继续，或从可读摘要开始 |
 | 404 | `invalid_request_error` | 请求的 model 无法被路由 |
 | 499 | `client_cancelled` | 客户端在转发或缓冲期间取消了请求 |
 | 502 | `compact_response_too_large` | 原生 compact 输出超过 32 MiB |

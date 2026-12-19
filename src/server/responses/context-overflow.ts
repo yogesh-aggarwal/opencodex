@@ -63,6 +63,14 @@ export function jsonProviderContextOverflowResponse(message: string): Response {
   }, { status: 400, headers: { "Cache-Control": "no-store" } });
 }
 
+export const COMPACT_READABLE_HISTORY_UNAVAILABLE_MESSAGE =
+  "Compaction cannot continue because no readable conversation history remains after removing reasoning content this provider rejected; resume on the original provider or start from a readable summary.";
+
+/** A cold compact request whose memo-filtered history has no readable continuation left. */
+export function compactReadableHistoryUnavailableResponse(): Response {
+  return jsonProviderContextOverflowResponse(COMPACT_READABLE_HISTORY_UNAVAILABLE_MESSAGE);
+}
+
 /**
  * How a direct adapter route ends on a provider's worded 400/422 overflow, or `undefined` for any
  * other failure. The compaction-recovery event keeps the upstream status; streaming clients get the

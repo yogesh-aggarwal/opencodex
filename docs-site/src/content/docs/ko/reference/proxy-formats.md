@@ -329,12 +329,15 @@ Compaction은 긴 Responses 대화를 줄여야 하는 클라이언트를 위해
 | 정식 ChatGPT 또는 공식 OpenAI 경로 | 확인된 계정과 모델 인증을 사용해 요청을 네이티브 `/responses/compact` endpoint로 전달합니다 |
 | 다른 라우팅된 모델 | `compaction_trigger`가 있는 내부 비스트리밍 no-tools compaction 턴을 실행합니다. `encrypted_content`가 `ocx1:` envelope인 synthetic `compaction` 항목이 정확히 하나 있어야 하며, 그 요약을 v1 replacement history로 디코딩합니다 |
 
+`/v1/responses/compact`에서 xAI가 추론 복호화를 거부하면 OpenCodex는 `x-should-retry: false`가 있든 없든 자동으로 재전송하지 않고 원래 400을 반환하며, 해당 시도에서 보낸 추론 암호문 조각만 같은 thread와 serving identity에 대해 기억합니다. 이후 새 compact 요청은 전송 전에 일치하는 추론 암호문과 해당 item ID를 제거하고 관련 없는 추론, 요약, tool 쌍, 불투명 compaction 항목은 보존합니다. 읽을 수 있는 대화가 남지 않으면(라우팅된 compaction의 합성 prompt는 계산하지 않음) 원래 provider에서 재개하거나 읽을 수 있는 요약에서 시작하라는 안내와 함께 HTTP 400 `context_length_exceeded`를 반환합니다.
+
 네이티브 compact 응답은 선언된 `Content-Length`가 이미 한도를 넘는 응답을 포함해 최대 32 MiB로 버퍼링됩니다.
 compact 전용 실패는 다음과 같습니다.
 
 | 상태 | 유형 또는 코드 | 의미 |
 | --- | --- | --- |
 | 400 | `invalid_request_error` | JSON/body 형식이 잘못되었거나 model이 없습니다 |
+| 400 | `context_length_exceeded` | 압축 추론 메모 필터링 후 읽을 수 있는 대화가 남아 있지 않습니다. 원래 프로바이더에서 재개하거나 읽을 수 있는 요약에서 시작하세요 |
 | 404 | `invalid_request_error` | 요청한 model을 라우팅할 수 없습니다 |
 | 499 | `client_cancelled` | 전달 또는 버퍼링 중에 client가 취소했습니다 |
 | 502 | `compact_response_too_large` | 네이티브 compact 출력이 32 MiB를 초과했습니다 |
