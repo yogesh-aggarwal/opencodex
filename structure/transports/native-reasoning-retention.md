@@ -45,11 +45,16 @@ before the response body is consumed. The first refusal is returned with its ori
 headers and error mapping, with or without `x-should-retry: false` and without an automatic resend.
 A fresh independent compact request applies the selective memo after final route binding and before
 serialization, removing only matching reasoning ciphertext and their item IDs while preserving
-summaries, ordering, text, tool pairs, unrelated reasoning and opaque compaction items. Blanket
-memos keep their existing wider stripping. When memo removal leaves no readable continuation
-(excluding the synthetic routed compaction prompt and reasoning content the destination blanks),
-the request returns HTTP 400 `context_length_exceeded` advising to resume on the original provider
-or start from a readable summary. Coverage: `tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
+summaries, ordering, text, tool pairs, unrelated reasoning and opaque compaction items. Readability
+follows the actual send policy: forwarded reasoning ciphertext the serializer will send counts as
+readable continuation, while reasoning the destination strips or blanks, dropped reasoning items,
+the synthetic routed compaction prompt and opaque compaction blobs this destination cannot decode
+do not. Blanket memos keep their existing wider stripping. When memo removal leaves no readable
+continuation, the request returns HTTP 400 `context_length_exceeded` with the established guidance
+to resume this conversation on the original provider or start from a readable summary. The guard
+applies only to direct native compact and routed `compaction-v1` compact, including canonical routed
+v1 compact; ordinary `/v1/responses` v2 `compaction_trigger` turns keep existing behavior, and
+canonical behavior outside routed compaction is unchanged. Coverage: `tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
 
 ## Combo tool-loop continuation
 

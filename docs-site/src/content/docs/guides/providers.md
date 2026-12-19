@@ -152,7 +152,11 @@ opaque compaction items are preserved. It remembers up to 256 distinct fingerpri
 If adding a refusal would exceed that limit, it keeps the previous selection unchanged, so the same
 error may recur. If filtering leaves no readable continuation for compaction (the synthetic routed
 compaction prompt does not count), compact returns HTTP 400 `context_length_exceeded` and advises
-resuming on the original provider or starting from a readable summary. A compaction-blob decode
+resuming on the original provider or starting from a readable summary. Forwarded reasoning
+ciphertext the destination will actually receive counts as readable continuation, while reasoning
+it strips or blanks does not; this local refusal applies only to native compact and routed v1
+compaction, including canonical routed v1, not ordinary `/v1/responses` v2 `compaction_trigger`
+turns. A compaction-blob decode
 refusal, another status or another wording does not create these entries.
 
 ## Auth modes

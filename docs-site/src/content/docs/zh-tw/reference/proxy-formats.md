@@ -249,7 +249,7 @@ The custom v1 capability is independent of v2 `supportsNativeCompactionTrigger` 
 forwarding; cross-provider overrides remain portable. See the canonical
 [provider configuration](/reference/configuration/providers/) before opting in.
 
-在 `/v1/responses/compact` 上，xAI 拒絕解密推理內容時，OpenCodex 不會自動重試，而是原樣傳回 400（無論是否帶有 `x-should-retry: false`），且只針對相同執行緒與服務身分記住該次嘗試送出的推理密文片段。後續新的 compact 請求會在傳送前只移除相符的推理密文及其項目 ID，保留無關推理、摘要、工具呼叫配對與不透明 compaction 項目。若篩選後不再有可讀的延續內容（路由壓縮的合成提示詞不計入），則傳回 HTTP 400 `context_length_exceeded`，並建議在原始供應商上繼續或從可讀摘要開始。
+在 `/v1/responses/compact` 上，xAI 拒絕解密推理內容時，OpenCodex 不會自動重試，而是原樣傳回 400（無論是否帶有 `x-should-retry: false`），且只針對相同執行緒與服務身分記住該次嘗試送出的推理密文片段。後續新的 compact 請求會在傳送前只移除相符的推理密文及其項目 ID，保留無關推理、摘要、工具呼叫配對與不透明 compaction 項目。實際傳送給目標的推理密文計入可讀延續內容，被移除或清空的推理內容不計入。若篩選後不再有可讀的延續內容（路由壓縮的合成提示詞不計入），則傳回 HTTP 400 `context_length_exceeded`，並建議在原始供應商上繼續或從可讀摘要開始。這種本機拒絕僅適用於原生 compact 與路由 v1 compact（包含標準路由 v1 compact），不適用於一般的 `/v1/responses` v2 `compaction_trigger` 回合。
 
 原生 compact 回應以 32 MiB 上限緩衝，包含其宣告的 `Content-Length` 已超過限制的回應。Compact 專屬失敗包含：
 

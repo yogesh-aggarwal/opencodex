@@ -36,7 +36,8 @@ import type { CodexAuthContext } from "../../codex/auth-context";
 import { thoughtSignatureReplaySalt } from "../../responses/thought-signature-replay";
 import { randomUUID } from "node:crypto";
 import { requiresPlaintextReasoningReplay } from "../../adapters/openai-responses/passthrough";
-import { destinationDecodesNativeCompactionBlob, isCanonicalOpenAiForwardProvider } from "../../providers/openai-tiers";
+import { OCX_REASONING_PREFIX } from "../../responses/reasoning-envelope";
+import { destinationDecodesNativeCompactionBlob, isCanonicalOpenAiForwardProvider, isOpenAiOperatedResponsesDestination } from "../../providers/openai-tiers";
 
 /**
  * Adapters whose continuation state must survive Codex's store:false requests.
@@ -129,6 +130,8 @@ export function bindRouteReasoningReplayScope(args: {
   forwardHeaders?: Headers;
   /** Direct native compact forwards without the parser's `_compactionRequest` marker. */
   compactReplay?: boolean;
+  /** Routed compact no-readable guard applies only to the compaction-v1 handoff. */
+  compactionRecoveryKind?: "compaction-v1" | "compaction-v2";
 }): RouteReasoningReplayBinding {
   const { parsed, providerName, provider, adapterName } = args;
   const replayIdentity = routeReasoningReplayIdentity({
@@ -208,14 +211,26 @@ export function bindRouteReasoningReplayScope(args: {
   // Stripping is authoritative: nothing retained remains to be refused.
   if (parsed._stripReasoningEncryptedContent === true) delete parsed._nativeReasoningRetainedAcrossRoute;
   bindProviderContinuationForRoute(parsed, continuationOwner);
-  const compactReadableHistoryLost = (args.compactReplay === true || parsed._compactionRequest === true)
-    && !isCanonicalOpenAiForwardProvider(args.provider)
+  const directNativeGatewayCompact = args.compactReplay === true;
+  const routedCompactV1 = parsed._compactionRequest === true && args.compactionRecoveryKind === "compaction-v1";
+  const openAiOperated = isOpenAiOperatedResponsesDestination(args.provider);
+  const requirePlaintextReasoning = directNativeGatewayCompact
+    ? !openAiOperated && requiresPlaintextReasoningReplay(args.provider)
+    : requiresPlaintextReasoningReplay(args.provider);
+  const dropReasoningItems = directNativeGatewayCompact
+    ? !openAiOperated && args.provider.dropResponsesReasoningItems === true
+    : args.provider.dropResponsesReasoningItems === true;
+  const compactReadableHistoryLost = (directNativeGatewayCompact || routedCompactV1)
     && memoStrippedReplayState
     && !hasReadableCompactContinuation(parsed._rawBody, {
       destinationDecodesNativeCompaction: destinationDecodesNativeCompactionBlob(args.provider)
         && parsed._stripReasoningEncryptedContent !== true
         && parsed._stripNativeCompactionEncryptedContent !== true,
-      preserveReasoningContent: args.provider.preserveResponsesReasoningContent === true,
+      preserveReasoningContent: directNativeGatewayCompact
+        ? !openAiOperated && args.provider.preserveResponsesReasoningContent === true
+        : args.provider.preserveResponsesReasoningContent === true,
+      forwardReasoningCiphertext: parsed._stripReasoningEncryptedContent !== true && !requirePlaintextReasoning,
+      dropReasoningItems,
     });
   return { selectiveRejectedReasoning, compactReadableHistoryLost };
 }
@@ -303,7 +318,12 @@ function readableContent(value: unknown): boolean {
  */
 export function hasReadableCompactContinuation(
   body: unknown,
-  options: { destinationDecodesNativeCompaction: boolean; preserveReasoningContent: boolean },
+  options: {
+    destinationDecodesNativeCompaction: boolean;
+    preserveReasoningContent: boolean;
+    forwardReasoningCiphertext?: boolean;
+    dropReasoningItems?: boolean;
+  },
 ): boolean {
   if (!body || typeof body !== "object" || Array.isArray(body)) return false;
   const input = (body as { input?: unknown }).input;
@@ -315,8 +335,13 @@ export function hasReadableCompactContinuation(
     const type = typeof record.type === "string" ? record.type : ("role" in record ? "message" : undefined);
     if (type === "compaction_trigger" || type === "additional_tools" || type === "configuration_update") continue;
     if (type === "reasoning") {
+      if (options.dropReasoningItems === true) continue;
       if (readableContent(record.summary)
         || (options.preserveReasoningContent && readableContent(record.content))) return true;
+      const ciphertext = record.encrypted_content;
+      if ((options.forwardReasoningCiphertext ?? true)
+        && typeof ciphertext === "string" && ciphertext.length > 0
+        && !ciphertext.startsWith(OCX_REASONING_PREFIX)) return true;
       continue;
     }
     if (type !== undefined && isCompactionItemType(type)) {

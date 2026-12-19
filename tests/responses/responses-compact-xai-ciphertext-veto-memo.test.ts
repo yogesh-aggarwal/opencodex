@@ -15,7 +15,12 @@ import { rememberVetoedReasoningCiphertextRejection } from "../../src/server/res
 import { handleResponses, handleResponsesCompact } from "../../src/server/responses";
 import { clearCompactHandoffRoutesForTests } from "../../src/server/responses/compact";
 import { OPAQUE_COMPACTION_NOTE } from "../../src/responses/compaction";
+import { clearCodexUpstreamHealth } from "../../src/codex/routing";
+import { saveCodexAccountCredential } from "../../src/codex/account-store";
+import { clearUpstreamHostHealth } from "../../src/codex/upstream-host-health";
+import { CODEX_FORWARD_BASE_URL } from "../../src/providers/openai-tiers";
 import type { OcxConfig, OcxProviderConfig } from "../../src/types";
+import { installCompactionHttpMock } from "../helpers/compaction-routing-fixtures";
 import { acquireOwnedSpendHome } from "../helpers/owned-spend-home";
 import { removeTreeWithRetry } from "../helpers/remove-tree";
 
@@ -24,6 +29,7 @@ import { removeTreeWithRetry } from "../helpers/remove-tree";
 // request in the same thread and serving scope omits only the refused fragments.
 const originalFetch = globalThis.fetch;
 const originalOpenCodexHome = process.env.OPENCODEX_HOME;
+const originalCodexHome = process.env.CODEX_HOME;
 const proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "all_proxy", "no_proxy"] as const;
 let proxyBefore: Array<string | undefined> = [];
 
@@ -52,10 +58,13 @@ beforeEach(() => {
   for (const key of proxyKeys) delete process.env[key];
   testDir = mkdtempSync(join(tmpdir(), "ocx-compact-xai-veto-"));
   process.env.OPENCODEX_HOME = testDir;
+  process.env.CODEX_HOME = testDir;
   releaseSpendHome = acquireOwnedSpendHome();
   clearReasoningReplayCacheForTests();
   resetThoughtSignatureReplayForTests();
   clearCompactHandoffRoutesForTests();
+  clearCodexUpstreamHealth();
+  clearUpstreamHostHealth();
   sent = [];
   respond = () => {
     throw new Error("Unexpected upstream send in compact xAI fixture");
@@ -77,12 +86,16 @@ afterEach(async () => {
   clearReasoningReplayCacheForTests();
   resetThoughtSignatureReplayForTests();
   clearCompactHandoffRoutesForTests();
+  clearCodexUpstreamHealth();
+  clearUpstreamHostHealth();
   for (const [index, key] of proxyKeys.entries()) {
     if (proxyBefore[index] === undefined) delete process.env[key];
     else process.env[key] = proxyBefore[index];
   }
   if (originalOpenCodexHome === undefined) delete process.env.OPENCODEX_HOME;
   else process.env.OPENCODEX_HOME = originalOpenCodexHome;
+  if (originalCodexHome === undefined) delete process.env.CODEX_HOME;
+  else process.env.CODEX_HOME = originalCodexHome;
   await removeTreeWithRetry(testDir);
 });
 
@@ -101,6 +114,23 @@ function config(providerName = "xai", overrides: Partial<OcxProviderConfig> = {}
   return {
     defaultProvider: providerName,
     providers: { [providerName]: provider(overrides) },
+  } as OcxConfig;
+}
+
+function canonicalPoolConfig(): OcxConfig {
+  return {
+    port: 0,
+    defaultProvider: "openai",
+    activeCodexAccountId: "pool-a",
+    providers: {
+      openai: {
+        adapter: "openai-responses",
+        baseUrl: CODEX_FORWARD_BASE_URL,
+        authMode: "forward",
+        codexAccountMode: "pool",
+      },
+    },
+    codexAccounts: [{ id: "pool-a", email: "pool@example.test", isMain: false, chatgptAccountId: "pool_acc_a" }],
   } as OcxConfig;
 }
 
@@ -372,8 +402,7 @@ describe("compact xAI reasoning ciphertext veto memo (#9893)", () => {
     expect(second.status).toBe(400);
     const body = await second.json() as { error?: { code?: string; message?: string } };
     expect(body.error?.code).toBe("context_length_exceeded");
-    expect(body.error?.message).toContain("original provider");
-    expect(body.error?.message).toContain("readable summary");
+    expect(body.error?.message).toContain("Resume this conversation on the original provider or start from a readable summary.");
   });
 
   test("no-readable-input error is memo-specific: the same input without a memo still reaches upstream", async () => {
@@ -409,8 +438,7 @@ describe("compact xAI reasoning ciphertext veto memo (#9893)", () => {
     expect(second.status).toBe(400);
     const body = await second.json() as { error?: { code?: string; message?: string } };
     expect(body.error?.code).toBe("context_length_exceeded");
-    expect(body.error?.message).toContain("original provider");
-    expect(body.error?.message).toContain("readable summary");
+    expect(body.error?.message).toContain("Resume this conversation on the original provider or start from a readable summary.");
   });
 
   test("opaque-only history after memo removal returns the typed error instead of sending a note", async () => {
@@ -656,4 +684,261 @@ describe("compact xAI reasoning ciphertext veto memo (#9893)", () => {
     expect(sent).toHaveLength(1);
     expect(bodyCarries(sent[0]!, FOREIGN_BLOB)).toBe(true);
   });
+
+  for (const mode of ["native", "routed"] as const) {
+    test(`${mode} compact keeps an unrelated surviving reasoning ciphertext as readable continuation`, async () => {
+      let calls = 0;
+      const providerName = mode === "native" ? "gw" : "xai";
+      const cfg = mode === "native"
+        ? config(providerName, { supportsNativeCompactEndpoint: true })
+        : config(providerName);
+      respond = () => (++calls === 1
+        ? decryptRejection(true)
+        : mode === "native" ? nativeSuccess() : routedSuccess("surviving ciphertext continuation fixture"));
+      const model = `${providerName}/grok-4.7`;
+      const rejectedOnly = [{ type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB }];
+      expect((await compact(rejectedOnly, cfg, { model })).status).toBe(400);
+      expect(sent).toHaveLength(1);
+
+      const surviving = { type: "reasoning", id: GROK_ID, summary: [], encrypted_content: GROK_BLOB };
+      const second = await compact([...rejectedOnly, surviving], cfg, { model });
+      expect(second.status).toBe(200);
+      expect(sent).toHaveLength(2);
+      const retried = sent[1]!;
+      expect(bodyCarries(retried, FOREIGN_BLOB)).toBe(false);
+      expect(bodyCarries(retried, FOREIGN_ID)).toBe(false);
+      expect(bodyCarries(retried, GROK_BLOB)).toBe(true);
+    });
+  }
+
+  test("routed compact respects plaintext send policy before counting surviving reasoning ciphertext", async () => {
+    respond = entry => bodyCarries(entry, FOREIGN_BLOB) ? decryptRejection(true) : routedSuccess("must not be sent");
+    const cfg = config("xai");
+    const rejectedOnly = [{ type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB }];
+    expect((await compact(rejectedOnly, cfg)).status).toBe(400);
+    expect(sent).toHaveLength(1);
+    Object.assign(cfg.providers.xai!, {
+      preserveResponsesReasoningContent: true,
+      requiresAdjacentResponsesToolResults: true,
+    });
+
+    const surviving = { type: "reasoning", id: GROK_ID, summary: [], encrypted_content: GROK_BLOB };
+    const second = await compact([...rejectedOnly, surviving], cfg);
+    expect(sent).toHaveLength(1);
+    expect(second.status).toBe(400);
+    const body = await second.json() as { error?: { code?: string; message?: string } };
+    expect(body.error?.code).toBe("context_length_exceeded");
+    expect(body.error?.message).toContain("Resume this conversation on the original provider or start from a readable summary.");
+  });
+
+  for (const mode of ["native", "routed"] as const) {
+    test(`${mode} compact does not count reasoning items dropped by provider send policy`, async () => {
+      let calls = 0;
+      const providerName = mode === "native" ? "gw" : "xai";
+      const cfg = mode === "native"
+        ? config(providerName, { supportsNativeCompactEndpoint: true })
+        : config(providerName);
+      respond = () => (++calls === 1
+        ? decryptRejection(true)
+        : mode === "native" ? nativeSuccess() : routedSuccess("must not be sent"));
+      const model = `${providerName}/grok-4.7`;
+      const rejectedOnly = [{ type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB }];
+      expect((await compact(rejectedOnly, cfg, { model })).status).toBe(400);
+      expect(sent).toHaveLength(1);
+      cfg.providers[providerName]!.dropResponsesReasoningItems = true;
+
+      const surviving = { type: "reasoning", id: GROK_ID, summary: [], encrypted_content: GROK_BLOB };
+      const second = await compact([...rejectedOnly, surviving], cfg, { model });
+      expect(sent).toHaveLength(1);
+      expect(second.status).toBe(400);
+      expect(((await second.json()) as { error?: { code?: string } }).error?.code).toBe("context_length_exceeded");
+    });
+  }
+
+  for (const variant of [
+    { label: "native-trigger", overrides: { supportsNativeCompactionTrigger: true } },
+    { label: "routed-rewrite", overrides: {} },
+  ] as const) {
+    test(`ordinary /v1/responses compaction_trigger is not refused as compact no-readable (${variant.label})`, async () => {
+      let calls = 0;
+      respond = () => (++calls === 1 ? decryptRejection(true) : routedSuccess("ordinary trigger continuation fixture"));
+      const cfg = config("xai", variant.overrides);
+      const input = [
+        { type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB },
+        { type: "compaction_trigger" },
+      ];
+      const first = await responseTurn(responsesRequest(input), cfg);
+      expect(first.status).toBe(400);
+      expect(sent).toHaveLength(1);
+
+      const second = await responseTurn(responsesRequest(input), cfg);
+      expect(second.status).toBe(200);
+      expect(sent).toHaveLength(2);
+      expect(bodyCarries(sent[1]!, FOREIGN_BLOB)).toBe(false);
+      expect(bodyCarries(sent[1]!, FOREIGN_ID)).toBe(false);
+    });
+  }
+
+  test("ordinary /v1/responses compaction_trigger without x-should-retry keeps existing auto-recovery", async () => {
+    let calls = 0;
+    respond = entry => {
+      calls++;
+      if (calls === 1) return decryptRejection(false);
+      return bodyCarries(entry, FOREIGN_BLOB)
+        ? decryptRejection(false)
+        : routedSuccess("ordinary trigger recovery fixture");
+    };
+    const cfg = config("xai");
+    const input = [
+      { type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB },
+      { type: "compaction_trigger" },
+    ];
+    const first = await responseTurn(responsesRequest(input), cfg);
+    expect(first.status).toBe(200);
+    expect(sent).toHaveLength(2);
+    expect(bodyCarries(sent[1]!, FOREIGN_BLOB)).toBe(false);
+
+    const second = await responseTurn(responsesRequest(input), cfg);
+    expect(second.status).toBe(200);
+    expect(sent).toHaveLength(3);
+    expect(bodyCarries(sent[2]!, FOREIGN_BLOB)).toBe(false);
+  });
+
+  test("canonical non-xAI routed compact still refuses no-readable history after blanket memo", async () => {
+    const cfg = canonicalPoolConfig();
+    saveCodexAccountCredential("pool-a", {
+      accessToken: "pool-a-access-token",
+      refreshToken: "pool-a-refresh-token",
+      expiresAt: Date.now() + 300_000,
+      chatgptAccountId: "pool_acc_a",
+    });
+    installCompactionHttpMock(cfg, globalThis.fetch);
+    const OPENAI_BLOB_ERROR = JSON.stringify({
+      error: {
+        type: "invalid_request_error",
+        code: "invalid_encrypted_content",
+        message: "The encrypted content could not be verified.",
+      },
+    });
+    let phase = 0;
+    respond = () => {
+      phase++;
+      if (phase === 1) {
+        return new Response(OPENAI_BLOB_ERROR, { status: 400, headers: { "content-type": "application/json" } });
+      }
+      const event = (type: string, payload: Record<string, unknown>) => `event: ${type}\ndata: ${JSON.stringify({ type, ...payload })}\n\n`;
+      return new Response([
+        event("response.created", { response: { id: `resp_${phase}`, status: "in_progress", output: [] } }),
+        event("response.completed", {
+          response: {
+            id: `resp_${phase}`,
+            status: "completed",
+            output: [{ type: "message", role: "assistant", content: [{ type: "output_text", text: "fixture done", annotations: [] }] }],
+          },
+        }),
+      ].join(""), { headers: { "content-type": "text/event-stream" } });
+    };
+    const headers = {
+      "content-type": "application/json",
+      "x-codex-parent-thread-id": THREAD,
+      "thread-id": THREAD,
+      session_id: THREAD,
+    };
+    const foreign = { type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB };
+    const normal = await handleResponses(new Request("http://localhost/v1/responses", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: "openai/gpt-5.5",
+        stream: true,
+        store: false,
+        input: [foreign, { type: "message", role: "user", content: [{ type: "input_text", text: "hi" }] }],
+      }),
+    }), cfg, { model: "", provider: "" });
+    await normal.clone().text();
+    expect(normal.status).toBe(200);
+    expect(sent).toHaveLength(2);
+
+    const compactResponse = await handleResponses(new Request("http://localhost/v1/responses", {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: "openai/gpt-5.5",
+        stream: true,
+        store: false,
+        input: [foreign, { type: "compaction_trigger" }],
+      }),
+    }), cfg, { model: "", provider: "" }, { compactionRecoveryKind: "compaction-v1" });
+    const compactText = await compactResponse.clone().text();
+    expect(compactResponse.status).toBe(400);
+    expect(compactText).toContain("context_length_exceeded");
+    expect(compactText).toContain("Resume this conversation on the original provider or start from a readable summary.");
+    expect(sent).toHaveLength(2);
+  });
+
+  for (const mode of ["native", "routed"] as const) {
+    test(`${mode} compact strips every ambiguous matching blob but keeps readable summaries, tool pairs and opaque compaction`, async () => {
+      let calls = 0;
+      const providerName = mode === "native" ? "gw" : "xai";
+      const cfg = mode === "native"
+        ? config(providerName, { supportsNativeCompactEndpoint: true, decodesNativeCompactionBlobs: true })
+        : config(providerName, { decodesNativeCompactionBlobs: true });
+      respond = () => (++calls === 1
+        ? decryptRejection(true)
+        : mode === "native" ? nativeSuccess() : routedSuccess("ambiguous mixed blob fixture"));
+      const model = `${providerName}/grok-4.7`;
+      const opaque = { type: "compaction", encrypted_content: OPAQUE_COMPACTION_BLOB };
+      const input = [
+        { type: "message", role: "user", content: [{ type: "input_text", text: "start fixture" }] },
+        {
+          type: "reasoning",
+          id: FOREIGN_ID,
+          summary: [{ type: "summary_text", text: "foreign plan summary fixture" }],
+          encrypted_content: FOREIGN_BLOB,
+        },
+        grokReasoning(),
+        opaque,
+        { type: "function_call", call_id: "call_pair_9893", name: "lookup_fixture", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_pair_9893", output: "recorded result fixture" },
+        { type: "message", role: "user", content: [{ type: "input_text", text: "end fixture" }] },
+      ];
+      expect((await compact(input, cfg, { model })).status).toBe(400);
+      const second = await compact(input, cfg, { model });
+      expect(second.status).toBe(200);
+      expect(sent).toHaveLength(2);
+      const retried = sent[1]!;
+      for (const needle of [FOREIGN_BLOB, FOREIGN_ID, GROK_BLOB, GROK_ID]) {
+        expect(bodyCarries(retried, needle)).toBe(false);
+      }
+      const serialized = JSON.stringify(retried.body);
+      expect(serialized).toContain("foreign plan summary fixture");
+      expect(serialized).toContain("grok plan summary fixture");
+      expect(serialized).toContain("recorded result fixture");
+      expect(JSON.stringify(retried.body.input)).toContain(JSON.stringify(opaque));
+    });
+
+    test(`${mode} compact refuses when ambiguous matching blobs leave no readable continuation`, async () => {
+      let calls = 0;
+      const providerName = mode === "native" ? "gw" : "xai";
+      const cfg = mode === "native"
+        ? config(providerName, { supportsNativeCompactEndpoint: true })
+        : config(providerName);
+      respond = () => (++calls === 1
+        ? decryptRejection(true)
+        : mode === "native" ? nativeSuccess() : routedSuccess("must not be sent"));
+      const model = `${providerName}/grok-4.7`;
+      const input = [
+        { type: "reasoning", id: FOREIGN_ID, summary: [], encrypted_content: FOREIGN_BLOB },
+        { type: "reasoning", id: GROK_ID, summary: [], encrypted_content: GROK_BLOB },
+      ];
+      expect((await compact(input, cfg, { model })).status).toBe(400);
+      expect(sent).toHaveLength(1);
+      const second = await compact(input, cfg, { model });
+      expect(sent).toHaveLength(1);
+      expect(second.status).toBe(400);
+      const body = await second.json() as { error?: { code?: string; message?: string } };
+      expect(body.error?.code).toBe("context_length_exceeded");
+      expect(body.error?.message).toContain("Resume this conversation on the original provider or start from a readable summary.");
+    });
+  }
 });

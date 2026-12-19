@@ -64,7 +64,7 @@ export function jsonProviderContextOverflowResponse(message: string): Response {
 }
 
 export const COMPACT_READABLE_HISTORY_UNAVAILABLE_MESSAGE =
-  "Compaction cannot continue because no readable conversation history remains after removing reasoning content this provider rejected; resume on the original provider or start from a readable summary.";
+  "No readable conversation history remains after omitting reasoning this destination cannot decrypt. Resume this conversation on the original provider or start from a readable summary.";
 
 /** A cold compact request whose memo-filtered history has no readable continuation left. */
 export function compactReadableHistoryUnavailableResponse(): Response {

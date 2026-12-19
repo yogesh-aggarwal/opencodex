@@ -1143,9 +1143,12 @@ without an automatic retry, whether or not the response carries `x-should-retry:
 remembers only the reasoning ciphertext fragments sent in that attempt for the same thread and
 serving identity. A later fresh compact request removes matching reasoning ciphertext and its item
 IDs before sending, preserving unrelated reasoning, summaries, tool pairs and opaque compaction
-items. If no readable continuation remains (the synthetic routed compaction prompt does not count),
-it returns HTTP 400 `context_length_exceeded` with advice to resume on the original provider or
-start from a readable summary.
+items. Forwarded reasoning ciphertext the destination will actually receive counts as readable
+continuation, while reasoning it strips or blanks does not. If no readable continuation remains
+(the synthetic routed compaction prompt does not count), it returns HTTP 400
+`context_length_exceeded` with advice to resume on the original provider or start from a readable
+summary. This local refusal applies only to native compact and routed v1 compaction, including
+canonical routed v1, not ordinary `/v1/responses` v2 `compaction_trigger` turns.
 
 Codex names a bare OpenAI-family model (for example `gpt-5.6-sol`) for its compaction turns
 regardless of which provider the operator routes ordinary turns to. Ordinary requests reserve

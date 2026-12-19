@@ -73,10 +73,15 @@ compact resend is added. The passthrough and compact paths remember up to 256 di
 digests for five minutes per thread and serving identity. A client-initiated follow-up applies the
 existing selective memo after final route binding and before serialization, omitting only matching
 reasoning fragments and their item IDs while preserving summaries, tool pairs, unrelated reasoning,
-and opaque compaction items. If memo removal leaves no readable continuation (excluding the synthetic
-routed compaction prompt and reasoning content the destination blanks), compact returns HTTP 400
-`context_length_exceeded` advising to resume on the original provider or start from a readable
-summary. If the observation or its union with a live selection cannot fit, the entire observation
+and opaque compaction items. Surviving reasoning ciphertext the send serializer forwards counts as
+readable continuation; reasoning the destination strips or blanks, dropped reasoning items, the
+synthetic routed compaction prompt and opaque compaction blobs this destination cannot decode do
+not. If memo removal leaves no readable continuation, compact returns HTTP 400
+`context_length_exceeded` with the established guidance to resume this conversation on the original
+provider or start from a readable summary. The guard is limited to native compact and routed
+`compaction-v1` compact, including canonical routed v1 compact; ordinary `/v1/responses` v2
+`compaction_trigger` turns keep existing memo filtering and recovery, and canonical behavior
+outside routed compaction is unchanged. If the observation or its union with a live selection cannot fit, the entire observation
 is skipped. Existing entries keep their expiry. A veto cannot create or renew a blanket rejection.
 A compaction-blob refusal, another status or another wording records nothing. Coverage comes from
 `tests/responses/responses-xai-ciphertext-veto-memo.test.ts` and

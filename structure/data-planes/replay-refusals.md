@@ -197,12 +197,19 @@ Compact treats the exact refusal as terminal with or without `x-should-retry: fa
 first status, headers and error mapping, and performs no automatic resend. A later client request
 applies the selective memo after final route binding and before serialization, omitting only the
 recorded reasoning fragments and their item IDs while preserving summaries, tool pairs, unrelated
-reasoning and opaque compaction items. If memo removal leaves no readable continuation (excluding
-the synthetic routed compaction prompt and reasoning content the destination blanks), compact
-returns the established HTTP 400 `context_length_exceeded` context error advising to resume on the
-original provider or start from a readable summary. Blanket recovery memos keep their existing
-wider stripping. An observation that cannot be stored selectively leaves any prior entry and its
-expiry unchanged. Other statuses and wordings record nothing. See
+reasoning and opaque compaction items. Readability follows the actual send policy: forwarded
+reasoning ciphertext that the serializer will send counts as readable continuation along with
+readable messages, summaries, preserved reasoning content, tool pairs and decodable compaction;
+reasoning the destination strips or blanks, dropped reasoning items, the synthetic routed compaction
+prompt and opaque compaction blobs this destination cannot decode do not. If memo removal leaves no
+readable continuation, compact returns the established HTTP 400 `context_length_exceeded` context
+error with the original guidance to resume this conversation on the original provider or start from
+a readable summary. The guard applies only to direct native compact and routed `compaction-v1`
+requests, including canonical routed v1 compact; ordinary `/v1/responses` v2 `compaction_trigger`
+turns keep their existing memo filtering and recovery without this local refusal, and canonical
+behavior outside routed compaction is unchanged. Blanket recovery memos keep their existing wider
+stripping. An observation that cannot be stored selectively leaves any prior entry and its expiry
+unchanged. Other statuses and wordings record nothing. See
 [xAI ciphertext refusals](../providers/xai-grok.md#reasoning-ciphertext-refusal) and
 `tests/responses/responses-compact-xai-ciphertext-veto-memo.test.ts`.
 

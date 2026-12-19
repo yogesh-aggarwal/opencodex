@@ -993,14 +993,15 @@ export async function prepareAdapterExchange(
         const attempt = reasoningReplayAttempts.get(upstreamResponse);
         if (attempt) {
           reasoningReplayAttempts.delete(upstreamResponse);
-          if (upstreamResponse.status === 400) {
+          if (upstreamResponse.status === 400 && (options.compactionRecoveryKind === "compaction-v1" || isAutomaticReplayBlocked(upstreamResponse))) {
             const matched = await rememberVetoedReasoningCiphertextRejection({
               response: upstreamResponse,
               outboundBody: attempt.outboundBody,
               parsed: attempt.parsed,
               signal: upstream.signal,
             });
-            if (matched) break recovery;
+            // Only routed compact-v1 is terminal here; ordinary v2 trigger turns keep recovery.
+            if (matched && options.compactionRecoveryKind === "compaction-v1") break recovery;
           }
         }
       }

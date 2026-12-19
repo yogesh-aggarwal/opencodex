@@ -1719,6 +1719,7 @@ export async function prepareResponsesTransport(
     oauthCredentialSnapshot: replayOAuthCredentialSnapshot,
     codexAuthContext: admissionState.authCtx,
     forwardHeaders: requestState.selectedForwardHeaders,
+    compactionRecoveryKind: options.compactionRecoveryKind,
   });
   if (replayBinding.compactReadableHistoryLost) {
     return compactReadableHistoryUnavailableResponse();

@@ -89,7 +89,11 @@ opacos. Recuerda hasta 256 huellas distintas durante cinco minutos. Si añadir u
 límite, mantiene la selección anterior y el error puede repetirse. Si el filtrado deja sin
 continuación legible a la compactación (el prompt sintético de la compactación enrutada no cuenta),
 la compactación devuelve HTTP 400 `context_length_exceeded` y aconseja reanudar en el proveedor
-original o empezar desde un resumen legible. Un rechazo de decodificación de blob de compactación,
+original o empezar desde un resumen legible. El contenido cifrado de razonamiento reenviado que el
+destino recibirá realmente cuenta como continuación legible, mientras que el razonamiento que se
+elimina o se deja en blanco no cuenta; este rechazo local se aplica solo a la compactación nativa y
+a la compactación enrutada v1, incluida la compactación enrutada v1 canónica, no a los turnos
+ordinarios `/v1/responses` v2 con `compaction_trigger`. Un rechazo de decodificación de blob de compactación,
 otro estado u otro texto no generan estas entradas.
 
 <a id="auth-modes"></a>
