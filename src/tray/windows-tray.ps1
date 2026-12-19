@@ -551,8 +551,9 @@ function Update-TrayState {
     $health = $null
   }
   $statusOnline = Test-TrayHealthStatus $health
-  $pidMatches = $null -eq $target.pid -or [int]$target.pid -eq [int]$health.pid
-  $script:online = $statusOnline -and $health.service -eq "opencodex" -and [int]$health.port -eq $script:port -and $pidMatches
+  $healthScalar = $null -ne $health -and $health -isnot [array]
+  $pidMatches = $healthScalar -and ($health.pid -isnot [array]) -and ($null -eq $target.pid -or [int]$target.pid -eq [int]$health.pid)
+  $script:online = $statusOnline -and $healthScalar -and ($health.service -is [string]) -and ($health.service -eq "opencodex") -and ($health.port -isnot [array]) -and [int]$health.port -eq $script:port -and $pidMatches
   $script:proxyPid = if ($script:online) { [int]$health.pid } else { $null }
   $cameOnline = $script:online -and -not $script:wasOnline
   $script:wasOnline = $script:online

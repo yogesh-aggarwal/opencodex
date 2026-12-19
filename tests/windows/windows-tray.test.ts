@@ -1106,7 +1106,9 @@ describe("Windows tray packaging and command safety", () => {
     expect(source).toContain("function Test-TrayHealthStatus");
     expect(update).toContain("Test-TrayHealthStatus $health");
     expect(update).not.toContain('$health.status -eq "ok"');
-    expect(update).toMatch(/\$script:online\s*=\s*\$statusOnline\s+-and\s+\$health\.service -eq "opencodex"\s+-and\s+\[int\]\$health\.port -eq \$script:port\s+-and\s+\$pidMatches/);
+    expect(update).toMatch(/\$healthScalar\s*=\s*\$null -ne \$health -and \$health -isnot \[array\]/);
+    expect(update).toMatch(/\$pidMatches\s*=\s*\$healthScalar\s+-and\s+\(\$health\.pid -isnot \[array\]\)\s+-and\s+\(\$null -eq \$target\.pid -or \[int\]\$target\.pid -eq \[int\]\$health\.pid\)/);
+    expect(update).toMatch(/\$script:online\s*=\s*\$statusOnline\s+-and\s+\$healthScalar\s+-and\s+\(\$health\.service -is \[string\]\)\s+-and\s+\(\$health\.service -eq "opencodex"\)\s+-and\s+\(\$health\.port -isnot \[array\]\)\s+-and\s+\[int\]\$health\.port -eq \$script:port\s+-and\s+\$pidMatches/);
     const pollStart = update.indexOf("Read-JsonUrl");
     const predicateCall = update.indexOf("$statusOnline = Test-TrayHealthStatus", pollStart);
     expect(pollStart).toBeGreaterThanOrEqual(0);
@@ -1171,6 +1173,12 @@ describe("Windows tray packaging and command safety", () => {
         },
         { name: "homeOnline", targetPort, targetPid: homePid, healthJson: JSON.stringify(homeHealth) },
         { name: "wrongService", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, service: "other" }) },
+        { name: "serviceArrayHome", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, service: ["opencodex"] }) },
+        { name: "serviceArrayClient", targetPort, targetPid: clientPid, healthJson: JSON.stringify({ ...clientHealth, service: ["opencodex"] }) },
+        { name: "serviceArrayMultiHome", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, service: ["opencodex", "other"] }) },
+        { name: "serviceArrayMultiClient", targetPort, targetPid: clientPid, healthJson: JSON.stringify({ ...clientHealth, service: ["opencodex", "other"] }) },
+        { name: "topLevelArrayHealthHome", targetPort, targetPid: homePid, healthJson: JSON.stringify([homeHealth, { ...homeHealth, pid: replacementPid }]) },
+        { name: "topLevelArrayHealthClient", targetPort, targetPid: clientPid, healthJson: JSON.stringify([clientHealth, { ...clientHealth, pid: replacementPid }]) },
         { name: "stalePid", targetPort, targetPid: clientPid, healthJson: JSON.stringify(homeHealth) },
         { name: "wrongPort", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, port: targetPort + 1 }) },
         { name: "absentTargetPidClient", targetPort, targetPid: null, healthJson: JSON.stringify(clientHealth) },
@@ -1224,6 +1232,14 @@ describe("Windows tray packaging and command safety", () => {
       expectOnlineTraySnapshot(state.clientOnlineProtected, targetPort, clientPid, "online-base", "Restart safety: Protected");
       expectOnlineTraySnapshot(state.homeOnline, targetPort, homePid);
       expectOfflineTraySnapshot(state.wrongService);
+      expectOfflineTraySnapshot(state.serviceArrayHome);
+      expectOfflineTraySnapshot(state.serviceArrayClient);
+      expectOfflineTraySnapshot(state.serviceArrayMultiHome);
+      expectOfflineTraySnapshot(state.serviceArrayMultiClient);
+      expectOfflineTraySnapshot(state.topLevelArrayHealthHome);
+      expect(state.topLevelArrayHealthHome.port).toBe(targetPort);
+      expectOfflineTraySnapshot(state.topLevelArrayHealthClient);
+      expect(state.topLevelArrayHealthClient.port).toBe(targetPort);
       expectOfflineTraySnapshot(state.stalePid);
       expectOfflineTraySnapshot(state.wrongPort);
       expectOnlineTraySnapshot(state.absentTargetPidClient, targetPort, clientPid);
