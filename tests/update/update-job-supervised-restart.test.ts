@@ -173,6 +173,8 @@ describe("dashboard restart after a failed service refresh", () => {
     expect(spawned.count).toBe(0);
     const stored = readUpdateJob(job.id);
     expect(stored?.status).toBe("failed");
+    expect(stored?.error).toBe("the service manager did not finish restarting the proxy; no second proxy was started");
+    expect(stored?.error).not.toMatch(/nothing (?:was )?changed/i);
     expect(stored?.log.some(line => line.includes("no second proxy was started"))).toBe(true);
   });
 

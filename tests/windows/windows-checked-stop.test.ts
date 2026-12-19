@@ -18,6 +18,7 @@ import type { WindowsProcessWatch, WindowsTerminateResult } from "../../src/serv
 import { parseWindowsProcessSnapshot, WindowsSnapshotReadError, type WindowsStopProcessEntry } from "../../src/service/windows-process-evidence";
 import {
   DEFAULT_WINSW_STOP_TIMEOUT_MS,
+  WINDOWS_STOP_CAPS,
   windowsPartBWindowMs,
   windowsStopWorstCase,
 } from "../../src/service/windows-stop-budget";
@@ -261,6 +262,122 @@ describe("checked Windows stop, part A", () => {
     });
     expect(result).toMatchObject({ outcome: "denied", reason: "access-denied", changed: false });
     expect(readCaps).toEqual([10_000]);
+    expect(mutations(h.calls)).toEqual([]);
+  });
+
+  const fiveHundredProcesses = (): WindowsStopProcessEntry[] => [
+    ...supervisedTree(),
+    ...Array.from({ length: 496 }, (_, index) =>
+      entry(2_000 + index, 600, "node.exe", "node.exe worker.js", 1_000)),
+  ];
+
+  test("two inherited receipts set the admission budget and refuse one millisecond short with no mutation", async () => {
+    const tree = fiveHundredProcesses();
+    expect(tree).toHaveLength(500);
+    const budget = windowsStopWorstCase({
+      managers: { scheduler: true, winsw: false, stray: false },
+      enumerationReused: false,
+      orphanDiscovery: false,
+      inheritedReceipts: 2,
+    });
+    expect(budget.totalMs).toBe(59_500);
+    expect(budget.rows).toContainEqual({ step: "inherited-receipts", ms: 6_000 });
+    expect(budget.rows).toContainEqual({ step: "part-b", ms: 11_500 });
+    expect(budget.rows).toContainEqual({ step: "reserve", ms: WINDOWS_STOP_CAPS.reserve });
+
+    const refused = harness({}, tree);
+    const refusal = await stopWindowsServiceChecked(refused.deps, {
+      admission: {
+        deadlineAt: refused.clock.now + budget.totalMs - 1,
+        budget: { orphanDiscovery: false, inheritedReceipts: 2 },
+        preUpdate: true,
+      },
+    });
+    expect(refusal).toMatchObject({ outcome: "unverified-budget", reason: "unverified-budget", changed: false });
+    expect(refusal.budget).toEqual({ requiredMs: budget.totalMs, remainingMs: budget.totalMs - 1 });
+    expect(refused.calls).not.toContain("enumerate");
+    expect(mutations(refused.calls)).toEqual([]);
+
+    const admitted = harness({}, tree);
+    const caps: number[] = [];
+    admitted.deps.enumerate = cap => { caps.push(cap); return tree; };
+    const result = await stopWindowsServiceChecked(admitted.deps, {
+      admission: {
+        deadlineAt: admitted.clock.now + budget.totalMs,
+        budget: { orphanDiscovery: false, inheritedReceipts: 2 },
+        preUpdate: true,
+      },
+    });
+    expect(result.outcome).toBe("stopped");
+    expect(caps).toEqual([WINDOWS_STOP_CAPS.enumeration]);
+  });
+
+  test("a 500-process cold snapshot past five seconds rereads with one deadline sample at the exact boundary", async () => {
+    const tree = fiveHundredProcesses();
+    expect(tree).toHaveLength(500);
+    const budget = windowsStopWorstCase({
+      managers: { scheduler: true, winsw: false, stray: false },
+      enumerationReused: false,
+      orphanDiscovery: false,
+      inheritedReceipts: 2,
+    });
+    const laterReserveMs = budget.totalMs - WINDOWS_STOP_CAPS.enumeration;
+    const h = harness({}, tree);
+    const base = h.clock;
+    const readCaps: number[] = [];
+    let afterFirstRead = 0;
+    h.deps.enumerate = cap => {
+      readCaps.push(cap);
+      if (readCaps.length > 1) return tree;
+      // A completed cold read at 5.001 s, including the 500-process owner checks, with no usable list.
+      base.advance(5_001);
+      return null;
+    };
+    h.deps.clock = {
+      now: () => {
+        if (readCaps.length === 1) {
+          afterFirstRead += 1;
+          // Tick between the eligibility sample and where a second deadline sample used to launch the reread.
+          if (afterFirstRead === 3) base.advance(1);
+        }
+        return base.now;
+      },
+      sleep: (ms, signal) => base.clock.sleep(ms, signal),
+    };
+    const start = base.now;
+    const result = await stopWindowsServiceChecked(h.deps, {
+      admission: {
+        deadlineAt: start + laterReserveMs + WINDOWS_STOP_CAPS.coldEvidenceCeiling + 1,
+        budget: { orphanDiscovery: false, inheritedReceipts: 2 },
+        preUpdate: true,
+      },
+    });
+    expect(result).toMatchObject({ outcome: "stopped", changed: true });
+    expect(readCaps).toEqual([WINDOWS_STOP_CAPS.coldEvidenceCeiling, WINDOWS_STOP_CAPS.enumeration]);
+    expect(mutations(h.calls)).toEqual(["end", "terminate:30", "terminate:20"]);
+  });
+
+  test("one millisecond short of a complete second cap launches no reread", async () => {
+    const tree = fiveHundredProcesses();
+    const budget = windowsStopWorstCase({
+      managers: { scheduler: true, winsw: false, stray: false },
+      enumerationReused: false,
+      orphanDiscovery: false,
+      inheritedReceipts: 2,
+    });
+    const laterReserveMs = budget.totalMs - WINDOWS_STOP_CAPS.enumeration;
+    const h = harness({}, tree);
+    const readCaps: number[] = [];
+    h.deps.enumerate = cap => { readCaps.push(cap); h.clock.advance(5_001); return null; };
+    const result = await stopWindowsServiceChecked(h.deps, {
+      admission: {
+        deadlineAt: h.clock.now + laterReserveMs + WINDOWS_STOP_CAPS.coldEvidenceCeiling,
+        budget: { orphanDiscovery: false, inheritedReceipts: 2 },
+        preUpdate: true,
+      },
+    });
+    expect(result).toMatchObject({ outcome: "unknown", reason: "evidence-unreadable", changed: false });
+    expect(readCaps).toEqual([WINDOWS_STOP_CAPS.coldEvidenceCeiling]);
     expect(mutations(h.calls)).toEqual([]);
   });
 

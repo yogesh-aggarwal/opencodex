@@ -33,7 +33,7 @@ ocx status
 Windows'ta npm veya pnpm ile kurulum yapıldıysa pano, paket değiştirilmeden önce güncellemenin neden durduğunu gösterebilir. Hizmet durdurulurken erişim reddedilmiş, hizmet veya işlem durumu okunamamış, sarmalayıcı işlemin sahipliği doğrulanamamış ya da durdurmayı doğrulamak için yeterli süre kalmamış olabilir. Aynı Windows hesabında `ocx stop` çalıştırın. Hizmetin durduğu doğrulandıktan sonra `ocx update` çalıştırın.
 Diğer hatalarda ayrıntıları görmek için terminalde `ocx update` çalıştırın. Kurulum çıktısı yerel yollar içerebildiğinden pano ham çıktıyı göstermez.
 
-npm veya pnpm güncellemesi, Windows Görev Zamanlayıcı'da kayıtlı bir görev için güncel işlem listesine ihtiyaç duyduğunda listeyi bir kez okur. Görevi durdurmak ve sonucu doğrulamak için yeterli süre kalıyorsa bu okumanın normalde beş saniye olan sınırı on saniyeye kadar çıkabilir. `ocx stop` doğrudan çalıştırıldığında sınır beş saniyedir.
+npm, pnpm veya Bun güncellemesi, Windows Görev Zamanlayıcı'da kayıtlı bir görev için yeni bir işlem listesine ihtiyaç duyduğunda, görevi durdurmak ve sonucu doğrulamak için yeterli süre kalıyorsa normalde beş saniye olan sınır on saniyeye kadar çıkabilir. Bu okuma kullanılabilir bir liste olmadan tamamlanırsa, yalnızca kalan süre tam bir beş saniyelik sınıra hâlâ yetiyorsa bir kez daha okunur; bu denetim ve tekrar okumanın zaman aşımı aynı son tarih ölçümünü kullanır. Bir güncellemenin durdurması, `OCX_STOP_DEADLINE_MS` ayarlanmadıkça 75 saniyedir. Doğrudan `ocx stop` beş saniyelik sınırı, tek okumayı ve 60 saniyeyi korur.
 
 ## Güncellemeyi tamamlama
 
