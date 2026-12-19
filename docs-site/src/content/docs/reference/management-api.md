@@ -460,14 +460,17 @@ totals on the summary, each day, each daily model, model, provider, app, and acc
 denominator uses the row's attribution unit (requests for summary, day, and app rows; attempts for
 daily model, model, provider, and account rows), and `measured` counts defined display totals whose
 status is `reported` or `estimated`, including measured zero. A reported total-only observation
-contributes to day totals and coverage without an input/output split or price; detailed summary
-model/provider totals and coverage keep the existing usage-detail gate. Older responses may omit
-`tokenCoverage`; absent legacy coverage is not treated as zero known requests, and incompatible
-cached aggregates are rebuilt. The dashboard renders absent coverage with its prior numeric
-display, unknown coverage as **Unavailable**, and mixed coverage as the known subtotal with a
-partial marker and reported/total count. Standalone image generation and edit responses capture
-reported usage only from successful complete JSON and never double-count hosted Responses
-image-tool usage.
+contributes to totals and coverage on summary, day, daily-model, model, provider, app, and account
+rows without an input/output split or price; unreported rows that still carry a numeric total keep
+that total with zero measured coverage, and a measured total-only row is unpriced
+(`price_unmatched`) rather than missing usage. Older responses may omit `tokenCoverage`; absent
+legacy coverage is not treated as zero known requests, and incompatible cached aggregates are
+rebuilt. The dashboard renders absent coverage with its prior numeric display, unknown coverage
+without a numeric total as **Unavailable**, and any row with a known numeric subtotal (mixed
+coverage, or unreported rows with a nonzero total) as the subtotal with a visible partial or
+**Unavailable** marker and an accessible reported/total count; measured zero stays zero.
+Standalone image generation and edit responses capture reported usage only from successful complete
+JSON and never double-count hosted Responses image-tool usage.
 
 The JEV projection reports decision counts and gates, applied versus fail-open picks, decision
 latency/confidence, TypeSafe-reported decision tokens, physical target send counts, available model

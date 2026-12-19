@@ -30,7 +30,9 @@ export function TokenValue({
   const baseText = view.state === "partial"
     ? (formatPartial?.(view.text) ?? view.text)
     : view.state === "unknown"
-      ? (formatUnknown?.(view.text) ?? view.text)
+      ? view.partialMarker
+        ? (formatPartial?.(view.text) ?? view.text)
+        : (formatUnknown?.(view.text) ?? view.text)
       : (formatKnown?.(view.text) ?? view.text);
   return (
     <span className={cn("token-value", className)} data-coverage={view.state} title={view.coverageLabel}>

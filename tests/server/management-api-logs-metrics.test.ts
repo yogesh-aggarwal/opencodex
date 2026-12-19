@@ -259,6 +259,19 @@ describe("GET /api/logs display metrics", () => {
     expect(dto!.displayMetrics.cost).toEqual({ kind: "unavailable", reason: "usage_missing" });
   });
 
+  test("measured total-only rows are unpriced rather than usage-missing", async () => {
+    for (const totalTokens of [12, 0]) {
+      clearRequestLogsForTests();
+      addRequestLog(baseEntry({ provider: "custom-images", model: "gpt-image-2", usageStatus: "reported", totalTokens }));
+      const [dto] = await readLogs();
+      expect(dto!.displayMetrics.cost).toEqual({ kind: "unavailable", reason: "price_unmatched" });
+    }
+    clearRequestLogsForTests();
+    addRequestLog(baseEntry({ provider: "custom-images", model: "gpt-image-2", usageStatus: "unreported", totalTokens: 12 }));
+    const [dto] = await readLogs();
+    expect(dto!.displayMetrics.cost).toEqual({ kind: "unavailable", reason: "usage_missing" });
+  });
+
   test("zero output is output_missing, not 0 tok/s", async () => {
     addRequestLog(baseEntry({ usage: { inputTokens: 100, outputTokens: 0 } }));
     const [dto] = await readLogs();

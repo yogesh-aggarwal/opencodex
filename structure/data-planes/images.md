@@ -241,17 +241,23 @@ then forwards the decoded JSON without rewriting Codex's edit schema. Each paid 
 one upstream attempt; client cancellation aborts the upstream and pool-only failures update the
 existing account-health state. Unknown Images subpaths still reach the JSON `/v1/*` 404 guard.
 
-After a 2xx standalone Images body completes, `src/server/image-usage.ts` scans the complete JSON
-document without decoding its base64 image payloads, decodes only a bounded top-level `usage` object,
-and accepts only finite nonnegative safe integers. A complete `input_tokens`/`output_tokens` pair is
-logged as reported usage; a valid `total_tokens` without a complete pair is logged as a measured
-total-only row, without inventing input/output splits or price. Detail subtotals are ignored rather
-than re-added. Missing, malformed, oversized, non-2xx or bodyless responses capture nothing, and
-capture never fails generation. The value is set on the request log context before its single
-completion write, preserving status, headers, request ID, bytes, abort handling and null-body
-behavior. Hosted Responses `image_generation` usage stays on the Responses path and is not counted
-here; `tests/server/server-images-usage.test.ts` covers generation, edits, bytes, single writes and
-the 204/malformed/invalid/large cases.
+After a 2xx standalone Images body completes without client or upstream cancellation,
+`src/server/image-usage.ts` scans the complete JSON document without decoding its base64 image
+payloads, validates every string escape and control byte, and decodes only a bounded (64 KiB)
+top-level `usage` object; accepted counters are finite nonnegative safe integers and a split pair
+whose sum overflows the safe-integer range is rejected. A complete `input_tokens`/`output_tokens` or
+`prompt_tokens`/`completion_tokens` pair is logged as reported usage; supported cache and reasoning
+detail counters (`cached_tokens`, `cache_write_tokens`, `cache_write_1h_tokens`,
+`reasoning_tokens`) are preserved as sub-counts without changing the display total or being added
+twice. A valid `total_tokens` without a complete pair is logged as a measured total-only row,
+without inventing input/output splits or price. Missing, malformed, oversized, non-2xx, canceled or
+bodyless responses capture nothing, and capture never fails generation. The value is set on the
+request log context before its single completion write, preserving status, headers, request ID,
+bytes, abort handling and null-body behavior. This extractor is image-route-only; the shared
+non-image Responses payload parser is unchanged. Hosted Responses `image_generation` usage stays on
+the Responses path and is not counted here; `tests/server/server-images-usage.test.ts` covers
+generation, edits, prompt/completion and detail fields, invalid escapes, overflow, bytes, single
+writes and the 204/malformed/invalid/large cases.
 
 When the OpenAI credential path is unavailable or its authentication fails, `generations` (not
 `edits`) may fall back to Google Antigravity if that provider has an unpaused account. A paused

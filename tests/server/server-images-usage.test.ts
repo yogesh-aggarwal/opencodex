@@ -163,6 +163,8 @@ test("generation and edit relays capture reported usage once and preserve respon
       const usage = await managementFetch(new URL("/api/usage?range=all", server.url)).then(res => res.json()) as {
         summary: { requests: number; totalTokens: number; tokenCoverage?: { measured: number; total: number }; unmeteredRequests: number; unpricedRequests: number };
         days: Array<{ requests: number; totalTokens: number; tokenCoverage?: { measured: number; total: number }; models: Array<{ model: string; totalTokens: number; tokenCoverage?: { measured: number; total: number } }> }>;
+        models: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
+        providers: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
       };
       expect(usage.summary).toMatchObject({
         requests: 1,
@@ -177,6 +179,8 @@ test("generation and edit relays capture reported usage once and preserve respon
         totalTokens: 12,
         tokenCoverage: { measured: 1, total: 1 },
       });
+      expect(usage.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+      expect(usage.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
     } finally {
       await server.stop(true);
       await upstream.stop(true);
@@ -211,6 +215,8 @@ test("total-only and explicit-zero usage are persisted measured without inventin
       const usage = await managementFetch(new URL("/api/usage?range=all", server.url)).then(res => res.json()) as {
         summary: { totalTokens: number; inputTokens: number; outputTokens: number; tokenCoverage?: { measured: number; total: number }; unmeteredRequests: number; unpricedRequests: number };
         days: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number }; models: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }> }>;
+        models: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
+        providers: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
       };
       expect(usage.summary).toMatchObject({
         totalTokens: expectedTotal,
@@ -229,12 +235,66 @@ test("total-only and explicit-zero usage are persisted measured without inventin
         totalTokens: expectedTotal,
         tokenCoverage: { measured: 1, total: 1 },
       });
+      expect(usage.models[0]).toMatchObject({ totalTokens: expectedTotal, tokenCoverage: { measured: 1, total: 1 } });
+      expect(usage.providers[0]).toMatchObject({ totalTokens: expectedTotal, tokenCoverage: { measured: 1, total: 1 } });
     } finally {
       await server.stop(true);
       await upstream.stop(true);
     }
     rmSync(join(testDir, "usage.jsonl"), { force: true });
     rmSync(join(testDir, "admin-api-token"), { force: true });
+  }
+});
+
+test("chat-style prompt/completion usage and supported details are captured once without double counting", async () => {
+  saveConfig(forwardConfig());
+  const body = `{"created":1,"data":[{"b64_json":"aGVsbG8="}],"usage":{"prompt_tokens":4,"completion_tokens":6,"total_tokens":10,"prompt_tokens_details":{"cached_tokens":2,"cache_write_tokens":1},"completion_tokens_details":{"reasoning_tokens":1},"input_tokens_details":{"text_tokens":4},"output_tokens_details":{"image_tokens":6}}}`;
+  const upstream = installUpstream({ status: 200, headers: { "content-type": "application/json" }, body });
+  const server = startServer(0);
+  try {
+    const response = await sendImage(server, "generations");
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(body);
+    const rows = persistedRows();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      model: "gpt-image-2",
+      status: 200,
+      usageStatus: "reported",
+      totalTokens: 10,
+      usage: {
+        inputTokens: 4,
+        outputTokens: 6,
+        totalTokens: 10,
+        cachedInputTokens: 2,
+        cacheReadInputTokens: 2,
+        cacheCreationInputTokens: 1,
+        reasoningOutputTokens: 1,
+      },
+    });
+    const usage = await managementFetch(new URL("/api/usage?range=all", server.url)).then(res => res.json()) as {
+      summary: Record<string, unknown>;
+      models: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
+      providers: Array<{ totalTokens: number; tokenCoverage?: { measured: number; total: number } }>;
+    };
+    expect(usage.summary).toMatchObject({
+      requests: 1,
+      totalTokens: 10,
+      inputTokens: 4,
+      outputTokens: 6,
+      cachedInputTokens: 2,
+      cacheReadInputTokens: 2,
+      cacheCreationInputTokens: 1,
+      reasoningOutputTokens: 1,
+      tokenCoverage: { measured: 1, total: 1 },
+      unmeteredRequests: 0,
+      unpricedRequests: 1,
+    });
+    expect(usage.models[0]).toMatchObject({ totalTokens: 10, tokenCoverage: { measured: 1, total: 1 } });
+    expect(usage.providers[0]).toMatchObject({ totalTokens: 10, tokenCoverage: { measured: 1, total: 1 } });
+  } finally {
+    await server.stop(true);
+    await upstream.stop(true);
   }
 });
 
@@ -343,6 +403,61 @@ test("response usage scanner ignores nested usage, preserves last duplicate, and
   expect(extractImageResponseUsage(encode(`{"usage":{"total_tokens":12,"padding":"${"x".repeat(70 * 1024)}"}}`))).toBeUndefined();
 });
 
+test("response usage scanner validates escapes, rejects overflow, and reads prompt/completion with supported details", () => {
+  const encode = (value: string) => new TextEncoder().encode(value);
+  expect(extractImageResponseUsage(encode(`{"data":[{"b64_json":"\\q"}],"usage":{"total_tokens":12}}`))).toBeUndefined();
+  expect(extractImageResponseUsage(encode(`{"data":[{"b64_json":"\\uZZZZ"}],"usage":{"total_tokens":12}}`))).toBeUndefined();
+  expect(extractImageResponseUsage(encode(`{"data":[{"b64_json":"a\\"b"}],"usage":{"total_tokens":12}}`))).toEqual({ totalTokens: 12 });
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":9007199254740991,"output_tokens":1}}`))).toBeUndefined();
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":9007199254740991,"output_tokens":1,"total_tokens":12}}`))).toBeUndefined();
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":5,"total_tokens":12}}`))).toEqual({ totalTokens: 12 });
+  expect(extractImageResponseUsage(encode(`{"usage":{"prompt_tokens":2,"completion_tokens":3}}`)))
+    .toEqual({ usage: { inputTokens: 2, outputTokens: 3 }, totalTokens: 5 });
+  expect(extractImageResponseUsage(encode(`{"usage":{"prompt_tokens":2,"completion_tokens":3,"total_tokens":5}}`)))
+    .toEqual({ usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 }, totalTokens: 5 });
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":-1,"prompt_tokens":2,"completion_tokens":3}}`)))
+    .toEqual({ usage: { inputTokens: 2, outputTokens: 3 }, totalTokens: 5 });
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":1,"cache_write_1h_tokens":2,"text_tokens":9},"output_tokens_details":{"reasoning_tokens":2,"image_tokens":5}}}`)))
+    .toEqual({
+      usage: {
+        inputTokens: 10,
+        outputTokens: 5,
+        totalTokens: 15,
+        cachedInputTokens: 4,
+        cacheReadInputTokens: 4,
+        cacheCreationInputTokens: 1,
+        cacheCreation1hInputTokens: 2,
+        reasoningOutputTokens: 2,
+      },
+      totalTokens: 15,
+    });
+  expect(extractImageResponseUsage(encode(`{"usage":{"prompt_tokens":4,"completion_tokens":6,"prompt_tokens_details":{"cached_tokens":2},"completion_tokens_details":{"reasoning_tokens":1}}}`)))
+    .toEqual({
+      usage: {
+        inputTokens: 4,
+        outputTokens: 6,
+        cachedInputTokens: 2,
+        cacheReadInputTokens: 2,
+        reasoningOutputTokens: 1,
+      },
+      totalTokens: 10,
+    });
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":1,"output_tokens":2,"input_tokens_details":{"cached_tokens":0,"cache_write_tokens":0},"output_tokens_details":{"reasoning_tokens":0}}}`)))
+    .toEqual({
+      usage: {
+        inputTokens: 1,
+        outputTokens: 2,
+        cachedInputTokens: 0,
+        cacheReadInputTokens: 0,
+        cacheCreationInputTokens: 0,
+        reasoningOutputTokens: 0,
+      },
+      totalTokens: 3,
+    });
+  expect(extractImageResponseUsage(encode(`{"usage":{"input_tokens":5,"output_tokens":7,"input_tokens_details":{"cached_tokens":-1},"output_tokens_details":{"reasoning_tokens":"x"}}}`)))
+    .toEqual({ usage: { inputTokens: 5, outputTokens: 7 }, totalTokens: 12 });
+});
+
 test("legacy cached usage summaries without token coverage are discarded and rebuilt", async () => {
   saveConfig(forwardConfig());
   const rows = [
@@ -367,8 +482,17 @@ test("legacy cached usage summaries without token coverage are discarded and reb
     const { tokenCoverageVersion: _version, sizeBytes: _size, ...rest } = cached;
     setUsageSummaryCacheEntry("all:all", { ...rest, summary: staleSummary as typeof cached.summary });
     const second = await managementFetch(new URL("/api/usage?range=all", server.url)).then(res => res.json()) as Record<string, any>;
-    expect(second.summary.tokenCoverage).toEqual({ measured: 1, total: 2 });
-    expect(second.days.find((day: any) => day.requests === 2).models[0].tokenCoverage).toEqual({ measured: 1, total: 2 });
+    expect(second.summary).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 2 } });
+    expect(second.days.find((day: any) => day.requests === 2)).toMatchObject({
+      totalTokens: 12,
+      tokenCoverage: { measured: 1, total: 2 },
+    });
+    expect(second.days.find((day: any) => day.requests === 2).models[0]).toMatchObject({
+      totalTokens: 12,
+      tokenCoverage: { measured: 1, total: 2 },
+    });
+    expect(second.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 2 } });
+    expect(second.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 2 } });
     expect(getUsageSummaryCacheEntry("all:all")?.tokenCoverageVersion).toBe(1);
   } finally {
     await server.stop(true);

@@ -7,7 +7,7 @@ import { LanguageProvider } from "../src/i18n/provider";
 import { LOCALES } from "../src/i18n/shared";
 import { usageV2Copy } from "../src/i18n/v2-pages/usage-copy";
 import Usage from "../src/pages/Usage";
-import { tokenDisplay } from "../src/components/v2-usage/usage-model";
+import { dayDetail, formatCalendarDate, tokenDisplay } from "../src/components/v2-usage/usage-model";
 import { isUsageReport } from "../src/components/v2-usage/usage-validation";
 
 const globals = [
@@ -124,6 +124,48 @@ function usagePayload(options?: { legacy?: boolean }) {
   };
 }
 
+function unreportedNumericPayload() {
+  const today = isoDay();
+  const coverage = { tokenCoverage: { measured: 0, total: 2 } };
+  return {
+    range: "30d",
+    surface: "all",
+    sourceFilter: { client: "all", device: { kind: "all" } },
+    legacyUnclassifiedRequests: 0,
+    since: null,
+    generatedAt: Date.now(),
+    summary: {
+      requests: 2, measuredRequests: 0, reportedRequests: 0, unreportedRequests: 2,
+      unsupportedRequests: 0, estimatedRequests: 0, inputTokens: 5, outputTokens: 0,
+      cachedInputTokens: 0, reasoningOutputTokens: 0, totalTokens: 17, coverageRatio: 0,
+      ...coverage,
+    },
+    days: [{
+      date: today,
+      requests: 2,
+      measuredRequests: 0,
+      reportedRequests: 0,
+      totalTokens: 17,
+      ...coverage,
+      models: [{ provider: "openai", model: "unreported-model", requests: 2, attemptCount: 2, totalTokens: 17, ...coverage }],
+    }],
+    models: [{
+      provider: "openai", model: "unreported-model", requests: 2, measuredRequests: 0, reportedRequests: 0,
+      estimatedRequests: 0, totalTokens: 17, inputTokens: 5, outputTokens: 0, shareRatio: 1, ...coverage,
+    }],
+    providers: [{
+      provider: "openai", requests: 2, measuredRequests: 0, reportedRequests: 0,
+      estimatedRequests: 0, totalTokens: 17, shareRatio: 1, ...coverage,
+    }],
+    apps: [{
+      client: "codex", requests: 2, measuredRequests: 0, totalTokens: 17,
+      pricedRequests: 0, unpricedRequests: 2, shareRatio: 1, ...coverage,
+    }],
+    historyTruncated: false, truncatedPrefixBytes: 0,
+    entriesTruncated: false, entriesDropped: 0,
+  };
+}
+
 async function renderDayTooltip(payload = usagePayload()): Promise<string> {
   globalThis.fetch = (async () => Response.json(payload)) as typeof fetch;
   const container = await mount(<Usage apiBase="http://usage-token-coverage-test" />);
@@ -154,10 +196,36 @@ test("day tooltip distinguishes measured zero, mixed partial, missing, and legac
   expect(legacyText).toContain("12 tokens");
 });
 
+test("unreported numeric totals keep the subtotal with a visible unavailable marker and accessible denominator", async () => {
+  Object.defineProperties(win, {
+    innerWidth: { configurable: true, value: 320 },
+    innerHeight: { configurable: true, value: 240 },
+  });
+  globalThis.fetch = (async () => Response.json(unreportedNumericPayload())) as typeof fetch;
+  const container = await mount(<Usage apiBase="http://usage-token-coverage-test" />);
+  await waitFor(() => container.querySelectorAll(".daybar").length === 30);
+  const values = [...container.querySelectorAll<HTMLElement>(".token-value[data-coverage=\"unknown\"]")];
+  const subtotal = values.find(node => node.querySelector(".token-partial-marker")?.textContent === "Unavailable"
+    && node.textContent?.includes("17"));
+  expect(subtotal).toBeDefined();
+  expect(subtotal?.getAttribute("title")).toBe("0 of 2 reported");
+  expect(subtotal?.querySelector(".sr-only")?.textContent).toBe("0 of 2 reported");
+  expect(values.some(node => node.textContent?.includes("17 tokens in this window") && node.querySelector(".token-partial-marker")?.textContent === "Unavailable")).toBe(true);
+
+  const today = container.querySelectorAll<HTMLElement>(".daybar")[29]!;
+  expect(today.getAttribute("aria-label")).toContain("17 tokens, usage unavailable (0 of 2 reported)");
+  await act(async () => { today.focus(); });
+  expect(document.querySelector(".daybar-tip")?.textContent).toContain("17 Unavailable 0 of 2 reported");
+  expect(document.querySelector(".daybar-tip .token-value[data-coverage=\"unknown\"]")?.getAttribute("title")).toBe("0 of 2 reported");
+  const tooltip = document.querySelector<HTMLElement>(".daybar-tip")!;
+  expect(parseFloat(tooltip.style.left)).toBeGreaterThanOrEqual(8);
+  expect(parseFloat(tooltip.style.maxWidth)).toBeLessThanOrEqual(304);
+});
+
 test("coverage copy exists in every locale and validates optional counts", () => {
   for (const { code: locale } of LOCALES) {
     const copy = usageV2Copy(locale) as Record<string, string>;
-    for (const key of ["tokenUnavailable", "tokenPartial", "tokenCoverageLabel"]) {
+    for (const key of ["tokenUnavailable", "tokenPartial", "tokenCoverageLabel", "dayDetailUnavailableTokens"]) {
       expect(copy[`usageV2.${key}`]?.trim().length).toBeGreaterThan(0);
     }
   }
@@ -173,9 +241,26 @@ test("coverage copy exists in every locale and validates optional counts", () =>
     const unknown = tokenDisplay(0, { measured: 0, total: 1 }, locale, t as any);
     expect(unknown.text).toBe(copy["usageV2.tokenUnavailable"]);
     expect(unknown.text).not.toContain("usageV2.");
+    expect(unknown.partialMarker).toBeUndefined();
+    const unreported = tokenDisplay(17, { measured: 0, total: 2 }, locale, t as any);
+    expect(unreported.text).not.toBe(copy["usageV2.tokenUnavailable"]);
+    expect(unreported.text).not.toContain("usageV2.");
+    expect(unreported.partialMarker).toBe(copy["usageV2.tokenUnavailable"]);
+    expect(unreported.coverageLabel).toBe(t("usageV2.tokenCoverageLabel", { measured: 0, total: 2 }));
     const partial = tokenDisplay(12, { measured: 2, total: 3 }, locale, t as any);
     expect(partial.partialMarker).toBe(copy["usageV2.tokenPartial"]);
     expect(partial.coverageLabel).toBe(t("usageV2.tokenCoverageLabel", { measured: 2, total: 3 }));
+    const detail = dayDetail({
+      date: "2026-06-28", requests: 2, totalTokens: 17, tokenCoverage: { measured: 0, total: 2 },
+    }, locale, t as any);
+    expect(detail).not.toContain("usageV2.");
+    expect(detail).toBe(t("usageV2.dayDetailUnavailableTokens", {
+      date: formatCalendarDate("2026-06-28", locale),
+      requests: 2,
+      tokens: unreported.text,
+      measured: 0,
+      total: 2,
+    }));
   }
 
   const report = usagePayload();

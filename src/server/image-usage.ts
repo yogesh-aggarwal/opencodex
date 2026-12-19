@@ -49,21 +49,13 @@ function skipString(bytes: Uint8Array, start: number): number {
     // Jump across ordinary string bytes natively; image payloads are megabytes of base64.
     const quote = bytes.indexOf(QUOTE, cursor);
     if (quote === -1) return -1;
-    let backslashes = 0;
-    for (let index = quote - 1; index >= cursor && bytes[index] === BACKSLASH; index -= 1) backslashes += 1;
-    if (backslashes % 2 === 0) {
-      // Check for unescaped control bytes in the span before returning it.
-      for (let index = cursor; index < quote; index += 1) {
-        const byte = bytes[index]!;
-        if (byte < 0x20) return -1;
-      }
-      return quote + 1;
+    for (let index = cursor; index < quote; index += 1) {
+      const byte = bytes[index]!;
+      if (byte < 0x20) return -1;
+      // Any backslash may escape the quote (or another byte); validate the complete string.
+      if (byte === BACKSLASH) return validateEscapedString(bytes, start);
     }
-    // The quote is escaped. Validate the escape sequence and continue.
-    cursor = quote + 1;
-    // Validate escapes in the segment that ended in an escaped quote (and any earlier escapes).
-    // Re-scan the small string from its start only when escapes are actually present.
-    return validateEscapedString(bytes, start);
+    return quote + 1;
   }
   return -1;
 }
@@ -271,36 +263,98 @@ function isNonNegativeSafeInteger(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
 
+interface UsagePairSpec {
+  inputKey: string;
+  outputKey: string;
+  inputDetailsKey: string;
+  outputDetailsKey: string;
+  includeCacheWrite1h: boolean;
+}
+
+const USAGE_PAIR_SPECS: readonly UsagePairSpec[] = [
+  {
+    inputKey: "input_tokens",
+    outputKey: "output_tokens",
+    inputDetailsKey: "input_tokens_details",
+    outputDetailsKey: "output_tokens_details",
+    includeCacheWrite1h: true,
+  },
+  {
+    inputKey: "prompt_tokens",
+    outputKey: "completion_tokens",
+    inputDetailsKey: "prompt_tokens_details",
+    outputDetailsKey: "completion_tokens_details",
+    includeCacheWrite1h: false,
+  },
+];
+
+/** Optional sub-counts never contribute to the display total; only valid values are kept. */
+function detailCount(details: unknown, key: string): number | undefined {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return undefined;
+  const value = (details as Record<string, unknown>)[key];
+  return isNonNegativeSafeInteger(value) ? value : undefined;
+}
+
+function pairUsage(
+  spec: UsagePairSpec,
+  inputTokens: number,
+  outputTokens: number,
+  wireTotal: number | undefined,
+  usage: Record<string, unknown>,
+): OcxUsage {
+  const inputDetails = usage[spec.inputDetailsKey];
+  const outputDetails = usage[spec.outputDetailsKey];
+  const cached = detailCount(inputDetails, "cached_tokens");
+  const cacheWrite = detailCount(inputDetails, "cache_write_tokens");
+  const cacheWrite1h = spec.includeCacheWrite1h ? detailCount(inputDetails, "cache_write_1h_tokens") : undefined;
+  const reasoning = detailCount(outputDetails, "reasoning_tokens");
+  return {
+    inputTokens,
+    outputTokens,
+    ...(wireTotal !== undefined ? { totalTokens: wireTotal } : {}),
+    ...(cached !== undefined ? { cachedInputTokens: cached, cacheReadInputTokens: cached } : {}),
+    ...(cacheWrite !== undefined ? { cacheCreationInputTokens: cacheWrite } : {}),
+    ...(cacheWrite1h !== undefined ? { cacheCreation1hInputTokens: cacheWrite1h } : {}),
+    ...(reasoning !== undefined ? { reasoningOutputTokens: reasoning } : {}),
+  };
+}
+
 function normalizeCapturedUsage(value: unknown): CapturedImageUsage | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
   const usage = value as Record<string, unknown>;
-  const hasInput = Object.hasOwn(usage, "input_tokens");
-  const hasOutput = Object.hasOwn(usage, "output_tokens");
   const hasTotal = Object.hasOwn(usage, "total_tokens");
-  if (!hasInput && !hasOutput && !hasTotal) return undefined;
-  if ((hasInput && !isNonNegativeSafeInteger(usage.input_tokens))
-    || (hasOutput && !isNonNegativeSafeInteger(usage.output_tokens))
-    || (hasTotal && !isNonNegativeSafeInteger(usage.total_tokens))) {
-    return undefined;
-  }
-  const inputTokens = hasInput ? usage.input_tokens as number : undefined;
-  const outputTokens = hasOutput ? usage.output_tokens as number : undefined;
+  if (hasTotal && !isNonNegativeSafeInteger(usage.total_tokens)) return undefined;
   const wireTotal = hasTotal ? usage.total_tokens as number : undefined;
-  if (inputTokens !== undefined && outputTokens !== undefined) {
-    const normalized: OcxUsage = {
-      inputTokens,
-      outputTokens,
-      ...(wireTotal !== undefined ? { totalTokens: wireTotal } : {}),
-    };
-    // usageDisplayTotalTokens preserves both explicit zeros and the max(total, input+output)
-    // contract; detail subtotals are never read or added here.
+  let sawInvalidSplit = false;
+  for (const spec of USAGE_PAIR_SPECS) {
+    const hasInput = Object.hasOwn(usage, spec.inputKey);
+    const hasOutput = Object.hasOwn(usage, spec.outputKey);
+    if (!hasInput && !hasOutput) continue;
+    const input = usage[spec.inputKey];
+    const output = usage[spec.outputKey];
+    if ((hasInput && !isNonNegativeSafeInteger(input))
+      || (hasOutput && !isNonNegativeSafeInteger(output))) {
+      sawInvalidSplit = true;
+      continue;
+    }
+    if (!hasInput || !hasOutput) continue;
+    const inputTokens = input as number;
+    const outputTokens = output as number;
+    if (!Number.isSafeInteger(inputTokens + outputTokens)) {
+      sawInvalidSplit = true;
+      continue;
+    }
+    const normalized = pairUsage(spec, inputTokens, outputTokens, wireTotal, usage);
+    // usageDisplayTotalTokens preserves explicit zero and max(total, input+output); cache and
+    // reasoning details are sub-counts and are never added again.
     const displayTotal = usageDisplayTotalTokens(normalized);
     return {
       usage: normalized,
       ...(displayTotal !== undefined ? { totalTokens: displayTotal } : {}),
     };
   }
-  return wireTotal !== undefined ? { totalTokens: wireTotal } : undefined;
+  if (wireTotal !== undefined && !sawInvalidSplit) return { totalTokens: wireTotal };
+  return undefined;
 }
 
 /**

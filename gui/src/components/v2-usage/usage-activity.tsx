@@ -76,7 +76,7 @@ function DayBars({ bars, locale, t }: { bars: UsageDay[]; locale: Locale; t: TFn
                   }}
                 >
                   <span className="absolute inset-x-0 inset-y-0 rounded-[4px] bg-transparent transition-colors group-hover:bg-surface-2/60" aria-hidden="true" />
-                  {few && day.totalTokens > 0 && day.tokenCoverage?.measured !== 0 && (
+                  {few && day.totalTokens > 0 && (
                     <span className="daybar-count absolute left-1/2 -translate-x-1/2 text-[11px] font-medium text-fg-muted tabular-nums"
                       style={{ bottom: `calc(${pct}% + 4px)` }}>
                       <TokenValue tokens={day.totalTokens} coverage={day.tokenCoverage} locale={locale} t={t} />

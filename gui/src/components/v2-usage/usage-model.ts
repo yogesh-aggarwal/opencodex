@@ -188,6 +188,14 @@ export function tokenDisplay(
     total: coverage.total,
   });
   if (coverage.measured === 0) {
+    if (Number.isFinite(totalTokens) && totalTokens > 0) {
+      return {
+        state: "unknown",
+        text: formatTokens(totalTokens, locale),
+        partialMarker: t("usageV2.tokenUnavailable"),
+        coverageLabel,
+      };
+    }
     return { state: "unknown", text: t("usageV2.tokenUnavailable"), coverageLabel };
   }
   return {
@@ -278,6 +286,15 @@ export function dayDetail(
   const date = formatCalendarDate(day.date, locale);
   const view = tokenDisplay(day.totalTokens, day.tokenCoverage, locale, t);
   if (view.state === "unknown") {
+    if (day.tokenCoverage && Number.isFinite(day.totalTokens) && day.totalTokens > 0) {
+      return t("usageV2.dayDetailUnavailableTokens", {
+        date,
+        requests: day.requests,
+        tokens: view.text,
+        measured: day.tokenCoverage.measured,
+        total: day.tokenCoverage.total,
+      });
+    }
     return t("usageV2.dayDetailUnavailable", { date, requests: day.requests });
   }
   if (view.state === "partial" && day.tokenCoverage) {

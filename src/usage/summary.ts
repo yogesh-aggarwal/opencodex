@@ -1407,9 +1407,9 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
       }
       if (typeof read === "number") breakdown.cacheReadInputTokens += read;
       if (typeof creation === "number") breakdown.cacheCreationInputTokens += creation;
-      breakdown.summaryTotalTokens += displayTotal ?? 0;
-      if (measuredTotal) breakdown.summaryTokenCoverage += 1;
     }
+    breakdown.summaryTotalTokens += displayTotal ?? 0;
+    if (measuredTotal) breakdown.summaryTokenCoverage += 1;
     breakdown.dayTotalTokens += displayTotal ?? 0;
     if (measuredTotal) breakdown.dayTokenCoverage += 1;
     if (estimate) breakdown.estimatedCostUsd = (breakdown.estimatedCostUsd ?? 0) + estimate.cost.total;
@@ -1516,6 +1516,7 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
     }
     account.attemptCount += 1;
     const displayTotal = usageDisplayTotalTokens(attribution.usage, attribution.totalTokens);
+    if (displayTotal !== undefined) account.totalTokens += displayTotal;
     if (displayTotal === undefined || !isMeasuredStatus(attribution.usageStatus)) {
       account.unmeteredAttempts += 1;
       return label;
@@ -1534,7 +1535,6 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
         account.reasoningOutputTokens += attribution.usage.reasoningOutputTokens;
       }
     }
-    account.totalTokens += displayTotal;
     if (estimate) {
       account.pricedAttempts += 1;
       account.estimatedCostUsd = (account.estimatedCostUsd ?? 0) + estimate.cost.total;

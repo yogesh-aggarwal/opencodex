@@ -1010,7 +1010,8 @@ export async function handleImages(
         `image ${endpoint} response too large (exceeded ${IMAGES_RESPONSE_MAX_BYTES} bytes)`,
       );
     }
-    if (upstreamResponse.status >= 200 && upstreamResponse.status < 300 && upstreamResponse.body !== null) {
+    if (!req.signal.aborted && !linkedSignal.signal.aborted
+      && upstreamResponse.status >= 200 && upstreamResponse.status < 300 && upstreamResponse.body !== null) {
       const captured = extractImageResponseUsage(observed.bytes);
       if (captured?.usage) {
         logCtx.usage = captured.usage;

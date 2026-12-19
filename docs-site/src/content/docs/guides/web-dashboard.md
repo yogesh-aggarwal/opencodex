@@ -251,13 +251,15 @@ separately from **Unknown** and **Other**. Selecting one app hides this breakdow
 that does not supply the breakdown shows it as unavailable; an empty breakdown means no app
 usage in the report.
 
-Token totals show **Unavailable** instead of zero when an upstream response reported no usage.
-When only part of a row has reported token totals, the Usage page and daily tooltip show the
-known subtotal with a visible partial marker and the reported/total count; a measured zero stays
-zero. Older proxies that omit token coverage keep their previous numeric display, and request
-counts and sorting do not change. Successful standalone image generation and edit responses
-capture reported usage from complete JSON, including a total-only value without inventing an
-input/output split or price; hosted Responses image-tool usage remains on the Responses path.
+Token totals show **Unavailable** instead of zero when an upstream response reported no usage and
+no numeric total exists. When only part of a row has reported token totals, the Usage page and
+daily tooltip show the known subtotal with a visible partial marker and the reported/total count;
+a measured zero stays zero. A nonzero numeric total from unreported rows stays visible with a
+visible **Unavailable** marker and the reported/total count beside it instead of being hidden or
+shown as zero. Older proxies that omit token coverage keep their previous numeric display, and
+request counts and sorting do not change. Successful standalone image generation and edit
+responses capture reported usage from complete JSON, including a total-only value without inventing
+an input/output split or price; hosted Responses image-tool usage remains on the Responses path.
 Costs stay API list-price estimates and are never inferred from an unreported token count.
 
 ### Inspecting sessions and subagents

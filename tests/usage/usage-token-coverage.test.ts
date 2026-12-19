@@ -6,7 +6,7 @@ import { getUsageAggregate, resetUsageAggregateCacheForTests } from "../../src/s
 import { parseHubUsage } from "../../src/remote/hub-usage";
 import { foldUsageAppRows } from "../../src/usage/app-breakdown";
 import { resetUsageReadCacheForTests, type PersistedUsageEntry } from "../../src/usage/log";
-import { summarizeUsage } from "../../src/usage/summary";
+import { createUsageSummaryAccumulator, summarizeUsage } from "../../src/usage/summary";
 
 const NOW = Date.UTC(2026, 5, 28, 12, 0, 0);
 
@@ -94,6 +94,9 @@ describe("token display coverage", () => {
       totalTokens: 12,
       tokenCoverage: { measured: 2, total: 3 },
     });
+    expect(mixed.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(mixed.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(mixed.apps[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
   });
 
   test("total-only reported usage contributes to day subtotal and coverage without an input/output split", () => {
@@ -134,13 +137,19 @@ describe("token display coverage", () => {
       totalTokens: 12,
       tokenCoverage: { measured: 2, total: 3 },
     });
-    // The detailed summary model row keeps its existing usage-detail gate.
     expect(sum.models[0]).toMatchObject({
       model: "gpt-image-2",
       requests: 3,
       attemptCount: 3,
-      totalTokens: 0,
-      tokenCoverage: { measured: 1, total: 3 },
+      totalTokens: 12,
+      tokenCoverage: { measured: 2, total: 3 },
+    });
+    expect(sum.providers[0]).toMatchObject({
+      provider: "custom-images",
+      requests: 3,
+      attemptCount: 3,
+      totalTokens: 12,
+      tokenCoverage: { measured: 2, total: 3 },
     });
 
     expect(sum.accounts[0]).toMatchObject({
@@ -160,6 +169,93 @@ describe("token display coverage", () => {
       requests: 3,
       totalTokens: 12,
       tokenCoverage: { measured: 2, total: 3 },
+    });
+  });
+
+  test("total-only zero is measured identically across every breakdown", () => {
+    const sum = summarizeUsage([
+      entry({
+        requestId: "total-only-zero",
+        client: "codex_cli",
+        accountLogLabel: "main",
+        usageStatus: "reported",
+        totalTokens: 0,
+      }),
+    ], "all", NOW);
+
+    expect(sum.summary).toMatchObject({
+      requests: 1,
+      totalTokens: 0,
+      tokenCoverage: { measured: 1, total: 1 },
+      unmeteredRequests: 0,
+      unpricedRequests: 1,
+    });
+    const day = sum.days.find(row => row.requests === 1)!;
+    expect(day).toMatchObject({ totalTokens: 0, tokenCoverage: { measured: 1, total: 1 } });
+    expect(day.models[0]).toMatchObject({
+      model: "gpt-image-2",
+      requests: 1,
+      attemptCount: 1,
+      totalTokens: 0,
+      tokenCoverage: { measured: 1, total: 1 },
+    });
+    for (const row of [sum.models[0], sum.providers[0], sum.apps[0], sum.accounts[0]]) {
+      expect(row).toMatchObject({
+        totalTokens: 0,
+        tokenCoverage: { measured: 1, total: 1 },
+      });
+    }
+    expect(sum.accounts[0]).toMatchObject({
+      measuredAttempts: 1,
+      unmeteredAttempts: 0,
+      unpricedAttempts: 1,
+    });
+  });
+
+  test("unreported numeric totals stay in every breakdown while coverage stays zero", () => {
+    const sum = summarizeUsage([
+      entry({
+        requestId: "unreported-usage",
+        client: "codex_cli",
+        accountLogLabel: "main",
+        usageStatus: "unreported",
+        usage: { inputTokens: 5, outputTokens: 5 },
+        totalTokens: 10,
+      }),
+      entry({
+        requestId: "unreported-total-only",
+        ts: NOW + 1,
+        client: "codex_cli",
+        accountLogLabel: "main",
+        usageStatus: "unreported",
+        totalTokens: 7,
+      }),
+    ], "all", NOW);
+
+    expect(sum.summary).toMatchObject({
+      requests: 2,
+      totalTokens: 17,
+      tokenCoverage: { measured: 0, total: 2 },
+      unmeteredRequests: 2,
+    });
+    const day = sum.days.find(row => row.requests === 2)!;
+    expect(day).toMatchObject({ totalTokens: 17, tokenCoverage: { measured: 0, total: 2 } });
+    expect(day.models[0]).toMatchObject({
+      requests: 2,
+      attemptCount: 2,
+      totalTokens: 17,
+      tokenCoverage: { measured: 0, total: 2 },
+    });
+    for (const row of [sum.models[0], sum.providers[0], sum.apps[0], sum.accounts[0]]) {
+      expect(row).toMatchObject({
+        totalTokens: 17,
+        tokenCoverage: { measured: 0, total: 2 },
+      });
+    }
+    expect(sum.accounts[0]).toMatchObject({
+      measuredAttempts: 0,
+      unmeteredAttempts: 2,
+      totalTokens: 17,
     });
   });
 
@@ -273,8 +369,8 @@ describe("token display coverage", () => {
     const parsed = parseHubUsage(report);
     expect(parsed?.summary.tokenCoverage).toEqual({ measured: 2, total: 3 });
     expect(parsed?.days.find(day => day.requests === 3)?.tokenCoverage).toEqual({ measured: 2, total: 3 });
-    expect(parsed?.models[0]?.tokenCoverage).toEqual({ measured: 1, total: 3 });
-    expect(parsed?.providers[0]?.tokenCoverage).toEqual({ measured: 1, total: 3 });
+    expect(parsed?.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(parsed?.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
     expect(parsed?.apps?.[0]?.tokenCoverage).toEqual({ measured: 2, total: 3 });
 
     const legacyReport = structuredClone(report) as Record<string, any>;
@@ -332,8 +428,45 @@ describe("token coverage across aggregate cache reloads", () => {
     const second = (await getUsageAggregate()).accumulator.summarize("all", NOW);
 
     expect(second).toEqual(first);
-    expect(first.days.find(day => day.requests === 3)?.tokenCoverage).toEqual({ measured: 2, total: 3 });
-    expect(first.days.find(day => day.requests === 3)?.models[0]?.tokenCoverage).toEqual({ measured: 2, total: 3 });
-    expect(first.accounts[0]?.tokenCoverage).toEqual({ measured: 2, total: 3 });
+    expect(first.summary).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(first.days.find(day => day.requests === 3)).toMatchObject({
+      totalTokens: 12,
+      tokenCoverage: { measured: 2, total: 3 },
+    });
+    expect(first.days.find(day => day.requests === 3)?.models[0]).toMatchObject({
+      totalTokens: 12,
+      tokenCoverage: { measured: 2, total: 3 },
+    });
+    expect(first.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(first.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
+    expect(first.accounts[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 2, total: 3 } });
   });
+});
+
+test("clone mutations do not affect token coverage on the source accumulator", () => {
+  const accumulator = createUsageSummaryAccumulator();
+  accumulator.add(
+    entry({ requestId: "clone-total-only", client: "codex_cli", accountLogLabel: "main", usageStatus: "reported", totalTokens: 12 }),
+  );
+  const snapshot = accumulator.clone().summarize("all", NOW);
+  expect(snapshot.summary.tokenCoverage).toEqual({ measured: 1, total: 1 });
+  snapshot.summary.tokenCoverage!.measured = 99;
+  snapshot.summary.tokenCoverage!.total = 99;
+  const snapshotDay = snapshot.days.find(row => row.requests === 1)!;
+  snapshotDay.tokenCoverage!.measured = 99;
+  snapshotDay.models[0]!.tokenCoverage!.total = 99;
+  snapshot.models[0]!.tokenCoverage!.total = 99;
+  snapshot.providers[0]!.tokenCoverage!.total = 99;
+  snapshot.accounts[0]!.tokenCoverage!.total = 99;
+  snapshot.apps[0]!.tokenCoverage!.total = 99;
+
+  const source = accumulator.summarize("all", NOW);
+  const sourceDay = source.days.find(row => row.requests === 1)!;
+  expect(source.summary).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(sourceDay).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(sourceDay.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(source.models[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(source.providers[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(source.accounts[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
+  expect(source.apps[0]).toMatchObject({ totalTokens: 12, tokenCoverage: { measured: 1, total: 1 } });
 });
