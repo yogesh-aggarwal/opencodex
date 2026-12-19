@@ -73,6 +73,8 @@ interface ExchangeOptions {
 }
 
 const HTTP_HEADER_TOKEN = /^[!#$%&'*+.^_`|~0-9a-z-]+$/i;
+/** Server-side protocol/payload refusals; these are not transport disconnects for cooldown evidence. */
+const CODEX_WS_PROTOCOL_REFUSAL_CLOSE_CODES = new Set([1002, 1003, 1007, 1008, 1009, 1010]);
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -458,7 +460,9 @@ export function codexWsExchange(options: ExchangeOptions): Promise<Response> {
       terminal = true;
       const outcome: CodexWsCooldownOutcome = applicationEventSeen
         ? "recovered"
-        : socketDied && sent ? "qualifying-disconnect" : "neutral";
+        : socketDied && sent && (closeCode === null || !CODEX_WS_PROTOCOL_REFUSAL_CLOSE_CODES.has(closeCode))
+          ? "qualifying-disconnect"
+          : "neutral";
       settleCooldown(outcome, outcome === "recovered" ? undefined : failureSettlementInfo);
       // A held preamble or refusal was a commit deferred, not avoided: settle as the committed
       // body failure it would have been, never as a new pre-response gateway status.
@@ -851,6 +855,7 @@ export function codexWsExchange(options: ExchangeOptions): Promise<Response> {
       } else {
         firstResponseAt ??= Date.now();
         applicationEventSeen = true;
+        settleCooldown("recovered");
         try {
           if (nativeControl) steeringEnded = nativeControl.observe(normalized.payload);
           else correlation?.accept(normalized.payload);

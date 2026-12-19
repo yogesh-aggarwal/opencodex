@@ -99,28 +99,41 @@ function digest(input: unknown): string {
 }
 
 export interface CodexWsCooldownIdentityInput {
-  provider: Pick<OcxProviderConfig, "adapter" | "authMode" | "baseUrl" | "proxy" | "noProxy" | "upstreamWebsocketCooldown">;
+  provider: Pick<OcxProviderConfig, "adapter" | "authMode" | "baseUrl" | "proxy" | "noProxy" | "codexAccountMode" | "upstreamWebsocketCooldown">;
   providerName: string;
   url: string;
   accountId: string | null | undefined;
   egress: ProviderEgress;
   explicitWsProxy?: string;
+  /** Final planned dial destination and resolved proxy, after plugin rewrites. */
+  dialIdentity?: { url: string; proxy?: string };
 }
 
 /**
  * Opaque route key: account partition, canonical destination and effective egress partition.
- * The explicit direct/noProxy forms are not reachable on the WS lane (ordinary eligibility
- * downgrades them before the cooldown is consulted); inherited direct egress is the real-pool
- * route and must qualify, so `inherit` resolves through the same proxy environment the WS dial
- * uses. Any unavailable component returns undefined and bypasses the policy.
+ * When the final WebSocket dial has been planned, the partition is derived from that actual
+ * rewritten destination and resolved proxy so two plugin-selected sidecars never share state.
+ * Otherwise inherited direct egress is the real-pool route and must qualify, so `inherit`
+ * resolves through the same proxy environment the WS dial uses. Any unavailable component
+ * returns undefined and bypasses the policy.
  */
 export function codexWsCooldownRouteKey(input: CodexWsCooldownIdentityInput): string | undefined {
   if (input.url !== CODEX_RESPONSES_HTTP_URL) return undefined;
   if (!isCanonicalOpenAiForwardProvider(input.provider)) return undefined;
+  if (input.provider.codexAccountMode === "direct") return undefined;
   if (typeof input.accountId !== "string" || input.accountId.length === 0) return undefined;
   if (providerEgressIsExplicit(input.egress) && input.explicitWsProxy === undefined) return undefined;
   let egressPartition: string | undefined;
-  if (input.explicitWsProxy !== undefined) {
+  if (input.dialIdentity !== undefined) {
+    const dialUrl = input.dialIdentity.url;
+    if (typeof dialUrl !== "string" || dialUrl.length === 0) return undefined;
+    let parsedDial: URL;
+    try { parsedDial = new URL(dialUrl); } catch { return undefined; }
+    if (parsedDial.protocol !== "ws:" && parsedDial.protocol !== "wss:") return undefined;
+    const dialProxy = input.dialIdentity.proxy;
+    if (dialProxy !== undefined && (typeof dialProxy !== "string" || dialProxy.length === 0)) return undefined;
+    egressPartition = `dial:${digest([parsedDial.toString(), dialProxy ?? null])}`;
+  } else if (input.explicitWsProxy !== undefined) {
     if (input.egress.kind !== "proxy" || input.egress.transport !== "http") return undefined;
     egressPartition = `proxy:http:${digest(input.explicitWsProxy)}`;
   } else if (input.egress.kind === "inherit") {
@@ -156,6 +169,7 @@ export function isViableCodexWsCooldownHttpBody(body: BodyInit | null | undefine
   if (record.previous_response_id != null) return false;
   if (record.conversation != null) return false;
   if (Object.hasOwn(record, "generate")) return false;
+  if (record.background === true) return false;
   if (record.type === "response.create") return false;
   return true;
 }
@@ -166,6 +180,8 @@ interface RouteRecord {
   generation: number;
   failures: FailureEntry[];
   preferenceUntil: number;
+  /** True from the moment a preference opens until recovery clears the route, independent of failure age. */
+  probeRequired: boolean;
   probe?: ProbeLease;
   lastTouchedAt: number;
 }
@@ -275,7 +291,7 @@ export class CodexWsCooldownState {
       this.emit({ transport: "https", reason: "probe-active" });
       return { transport: "https", reason: "probe-active" };
     }
-    if (record.failures.length >= CODEX_WS_COOLDOWN_FAILURE_THRESHOLD) {
+    if (record.probeRequired || record.failures.length >= CODEX_WS_COOLDOWN_FAILURE_THRESHOLD) {
       const attempt = this.claimProbe(key, record, turnId, now);
       this.emit({ transport: "wss", reason: "probe" });
       return { transport: "wss", reason: "probe", attempt };
@@ -313,7 +329,7 @@ export class CodexWsCooldownState {
         return { transport: "wss", reason: "ws", attempt: this.detachedAttempt(key, turnId) };
       }
     }
-    if (record.failures.length >= CODEX_WS_COOLDOWN_FAILURE_THRESHOLD) {
+    if (record.probeRequired || record.failures.length >= CODEX_WS_COOLDOWN_FAILURE_THRESHOLD) {
       const attempt = this.claimProbe(key, record, turnId, now);
       this.emit({ transport: "wss", reason: "probe" });
       return { transport: "wss", reason: "probe", attempt };
@@ -354,7 +370,7 @@ export class CodexWsCooldownState {
       }
       if (this.records.size >= this.maxRoutes) return undefined;
     }
-    const record: RouteRecord = { generation: 0, failures: [], preferenceUntil: 0, lastTouchedAt: now };
+    const record: RouteRecord = { generation: 0, failures: [], preferenceUntil: 0, probeRequired: false, lastTouchedAt: now };
     this.records.set(key, record);
     return record;
   }
@@ -431,6 +447,7 @@ export class CodexWsCooldownState {
       record.generation += 1;
       this.recordFailure(record, turnId, now);
       record.preferenceUntil = now + CODEX_WS_COOLDOWN_PREFERENCE_MS;
+      record.probeRequired = true;
       this.emit({
         transport: "wss", reason: "probe-failed",
         ...(stage !== undefined ? { stage } : {}),
@@ -441,6 +458,7 @@ export class CodexWsCooldownState {
     const opened = this.recordFailure(record, turnId, now);
     if (opened) {
       record.preferenceUntil = now + CODEX_WS_COOLDOWN_PREFERENCE_MS;
+      record.probeRequired = true;
       record.generation += 1;
       this.emit({
         transport: "wss", reason: "cooldown-opened",
@@ -496,6 +514,7 @@ export interface CodexWsCooldownDecisionInput extends CodexWsCooldownIdentityInp
 
 export function decideCodexWsCooldown(input: CodexWsCooldownDecisionInput): CodexWsCooldownDecision | undefined {
   if (input.provider.upstreamWebsocketCooldown !== true) return undefined;
+  if (input.provider.codexAccountMode === "direct") return undefined;
   if (!isViableCodexWsCooldownHttpBody(input.body)) return undefined;
   const key = codexWsCooldownRouteKey(input);
   if (!key) return undefined;

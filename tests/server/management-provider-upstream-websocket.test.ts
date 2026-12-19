@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, saveConfig } from "../../src/config";
 import { handleManagementAPI } from "../../src/server/management-api";
+import { providerManagementConfigError } from "../../src/server/auth-cors";
 import * as destinationPolicy from "../../src/lib/destination-policy";
 import type { OcxConfig } from "../../src/types";
 import { ManagementRequest as Request } from "../helpers/management-auth";
@@ -235,6 +236,23 @@ describe("provider upstream WebSocket reporting (#5704)", () => {
       const upstreamTrue = await postProvider(request, "openai", { ...canonicalDirect, upstreamWebsocket: true });
       expect(upstreamTrue?.status).toBe(400);
     });
+  });
+
+  test("rejects non-boolean upstreamWebsocketCooldown on custom providers too", () => {
+    for (const adapter of ["openai-chat", "openai-responses"]) {
+      expect(providerManagementConfigError("custom", {
+        adapter,
+        authMode: "key",
+        baseUrl: "https://example.com/v1",
+        upstreamWebsocketCooldown: "yes",
+      })).toBe("provider custom upstreamWebsocketCooldown must be a boolean");
+    }
+    expect(providerManagementConfigError("custom", {
+      adapter: "openai-chat",
+      authMode: "key",
+      baseUrl: "https://example.com/v1",
+      upstreamWebsocketCooldown: true,
+    })).toBeNull();
   });
 
   test("a custom provider with upstreamWebsocket true still reports true", async () => {

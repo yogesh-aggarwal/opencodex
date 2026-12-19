@@ -241,7 +241,7 @@ than materialized by the management API.
 `GET /api/providers` reports `upstreamWebsocket` as configured rather than coerced, and omits the
 key when it is unset: on the canonical `openai` row an absent value already means the upstream
 WebSocket transport, so answering `false` there would let a save that round-trips the row write
-that disable back to disk. `upstreamWebsocketCooldown` is an editor-owned optional boolean validated on load, full POST and PATCH (`true`, `false`, or rejected non-boolean), reported as configured in `/api/providers` and the safe config DTO, and preserved across an unrelated POST that omits it; it changes only the opt-in canonical pooled-Codex transport cooldown, never the canonical provider identity or credential boundary.
+that disable back to disk. `upstreamWebsocketCooldown` is an editor-owned optional boolean validated on load, full POST and PATCH for every provider (`true`, `false`, or rejected non-boolean), reported as configured in `/api/providers` and the safe config DTO, and preserved across an unrelated POST that omits it; it changes only the opt-in canonical pooled-Codex transport cooldown, never the canonical provider identity or credential boundary.
 
 `src/server/index.ts` authenticates and routes `/api/*`, then delegates to
 `src/server/management-api.ts`, which composes the route modules under `src/server/management/`.

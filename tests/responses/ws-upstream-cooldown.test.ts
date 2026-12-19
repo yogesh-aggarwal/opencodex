@@ -11,6 +11,7 @@ import { MAX_CODEX_WS_FRAME_BYTES } from "../../src/server/responses/codex-ws-wi
 import { bindUpstreamHistorySlimConfig } from "../../src/server/responses/history-slim";
 import { setCodexWsIncrementalUpload } from "../../src/server/responses/codex-ws-incremental";
 import type { NativeResponseControl } from "../../src/server/responses/native-response-control";
+import { registerUpstreamRewriter, resetUpstreamRewritersForTests } from "../../src/plugins/upstream-hooks";
 import type { OcxProviderConfig } from "../../src/types";
 
 const CODEX_URL = CODEX_RESPONSES_HTTP_URL;
@@ -162,6 +163,7 @@ afterEach(() => {
   globalThis.WebSocket = RealWebSocket;
   setCodexWsIncrementalUpload(false);
   bindUpstreamHistorySlimConfig(null);
+  resetUpstreamRewritersForTests();
   __resetCodexWsCooldownForTests();
   for (const key of PROXY_ENV_KEYS) {
     const value = savedEnv[key];
@@ -274,7 +276,7 @@ describe("codex WebSocket cooldown transport selection", () => {
     expect(sentBody.previous_response_id).toBeUndefined();
   });
 
-  test("lets explicit HTTP, httpOnly, and active native control win while preserving WS-only continuations", async () => {
+  test("lets explicit HTTP, httpOnly, native control before attachment, and WS-only continuations win", async () => {
     const harness = createHarness();
     await openPreference(harness);
     const prefetch = FakeWebSocket.instances.length;
@@ -304,12 +306,13 @@ describe("codex WebSocket cooldown transport selection", () => {
       attach() { attachCalls.push(1); return () => {}; },
       observe() { return false; }, steer() {}, continue() { return false; },
     };
-    const lostSteering = await harness.send(streamingInit(), { nativeControl: inactiveControl });
-    expect(lostSteering.status).toBe(200);
-    await drain(lostSteering);
-    expect(FakeWebSocket.instances).toHaveLength(prefetch);
-    expect(harness.httpCalls).toHaveLength(3);
-    expect(attachCalls).toHaveLength(0);
+    FakeWebSocket.script = FAILURE_SCRIPTS["close-1011"];
+    const keptControl = await harness.send(streamingInit(), { nativeControl: inactiveControl });
+    expect(keptControl.status).toBe(502);
+    await drain(keptControl);
+    expect(FakeWebSocket.instances).toHaveLength(prefetch + 1);
+    expect(harness.httpCalls).toHaveLength(2);
+    expect(attachCalls).toHaveLength(1);
 
     FakeWebSocket.script = ws => {
       ws.emit("open", {});
@@ -322,12 +325,14 @@ describe("codex WebSocket cooldown transport selection", () => {
     const active = await harness.send(streamingInit(), { nativeControl: activeControl });
     expect(active.status).toBe(200);
     await drain(active);
-    expect(FakeWebSocket.instances).toHaveLength(prefetch + 1);
+    expect(FakeWebSocket.instances).toHaveLength(prefetch + 2);
+    expect(harness.httpCalls).toHaveLength(2);
 
     for (const [name, body] of [
       ["stream_id", { model: "gpt-5.5", stream: true, input: "x", stream_id: "lane-1" }],
       ["previous_response_id", { model: "gpt-5.5", stream: true, input: "x", previous_response_id: "resp-1" }],
       ["generate", { model: "gpt-5.5", stream: true, input: "x", generate: false }],
+      ["background", { model: "gpt-5.5", stream: true, input: "x", background: true }],
       ["frame-type", { model: "gpt-5.5", stream: true, input: "x", type: "response.create" }],
     ] as const) {
       const before = FakeWebSocket.instances.length;
@@ -335,6 +340,165 @@ describe("codex WebSocket cooldown transport selection", () => {
       expect(held.status, name).toBe(200);
       await drain(held);
       expect(FakeWebSocket.instances.length, name).toBe(before + 1);
+    }
+  });
+
+  test("direct codexAccountMode bypasses the pooled preference without consulting or clearing it", async () => {
+    const pooled = createHarness();
+    await openPreference(pooled, "close-1011");
+    const direct = createHarness({ provider: { codexAccountMode: "direct" } });
+    FakeWebSocket.script = ws => {
+      ws.emit("open", {});
+      ws.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-direct", status: "completed", output: [] } }) });
+    };
+    const directResponse = await direct.send();
+    expect(directResponse.status).toBe(200);
+    await drain(directResponse);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(direct.httpCalls).toHaveLength(0);
+
+    const stillPreferred = await pooled.send();
+    expect(stillPreferred.status).toBe(200);
+    await drain(stillPreferred);
+    expect(FakeWebSocket.instances).toHaveLength(3);
+    expect(pooled.httpCalls).toHaveLength(1);
+  });
+
+  test.each([1002, 1003, 1007, 1008, 1009, 1010])(
+    "protocol refusal close %d is neutral and does not open a preference",
+    async code => {
+      const harness = createHarness();
+      FakeWebSocket.script = ws => { ws.emit("open", {}); ws.emit("close", { code }); };
+      for (let i = 0; i < 2; i += 1) {
+        const response = await harness.send();
+        expect(response.status).toBe(502);
+        await drain(response);
+      }
+      FakeWebSocket.script = ws => {
+        ws.emit("open", {});
+        ws.emit("message", { data: JSON.stringify({ type: "response.created", response: { id: "r-neutral", status: "in_progress", output: [] } }) });
+        ws.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-neutral", status: "completed", output: [] } }) });
+      };
+      const third = await harness.send();
+      expect(third.status).toBe(200);
+      await drain(third);
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      expect(harness.httpCalls).toHaveLength(0);
+    },
+  );
+
+  test("first application event settles recovery while the probe stream is still open", async () => {
+    const harness = createHarness();
+    await openPreference(harness, "close-1011");
+    now += 120_000;
+    FakeWebSocket.instances = [];
+    let probeSocket: FakeWebSocket | undefined;
+    FakeWebSocket.script = ws => { probeSocket = ws; ws.emit("open", {}); };
+    const probePromise = harness.send();
+    for (let attempt = 0; attempt < 50 && !probeSocket; attempt += 1) await Promise.resolve();
+    expect(probeSocket).toBeDefined();
+
+    probeSocket!.emit("message", { data: JSON.stringify({
+      type: "response.created", response: { id: "r-early", status: "in_progress", output: [] },
+    }) });
+    FakeWebSocket.script = ws => {
+      ws.emit("open", {});
+      ws.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-concurrent", status: "completed", output: [] } }) });
+    };
+    const concurrent = await harness.send();
+    expect(concurrent.status).toBe(200);
+    await drain(concurrent);
+    expect(FakeWebSocket.instances).toHaveLength(2);
+    expect(harness.httpCalls).toHaveLength(0);
+
+    probeSocket!.emit("message", { data: JSON.stringify({
+      type: "response.completed", response: { id: "r-early", status: "completed", output: [] },
+    }) });
+    const probe = await probePromise;
+    expect(probe.status).toBe(200);
+    await drain(probe);
+  });
+
+  test("preference expiry still claims an exclusive probe after the first failure ages out", async () => {
+    const harness = createHarness();
+    FakeWebSocket.script = FAILURE_SCRIPTS["close-1011"];
+    const firstFailure = await harness.send();
+    expect(firstFailure.status).toBe(502);
+    await drain(firstFailure);
+    now += 299_000;
+    const secondFailure = await harness.send();
+    expect(secondFailure.status).toBe(502);
+    await drain(secondFailure);
+    now += 120_000;
+
+    FakeWebSocket.instances = [];
+    let probeSocket: FakeWebSocket | undefined;
+    FakeWebSocket.script = ws => { probeSocket = ws; ws.emit("open", {}); };
+    const probePromise = harness.send();
+    for (let attempt = 0; attempt < 50 && !probeSocket; attempt += 1) await Promise.resolve();
+    expect(probeSocket).toBeDefined();
+
+    FakeWebSocket.script = ws => {
+      ws.emit("open", {});
+      ws.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-http", status: "completed", output: [] } }) });
+    };
+    const concurrent = await harness.send();
+    expect(concurrent.status).toBe(200);
+    await drain(concurrent);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    expect(harness.httpCalls).toHaveLength(1);
+
+    probeSocket!.emit("message", { data: JSON.stringify({ type: "response.created", response: { id: "r-probe", status: "in_progress", output: [] } }) });
+    probeSocket!.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-probe", status: "completed", output: [] } }) });
+    const probe = await probePromise;
+    expect(probe.status).toBe(200);
+    await drain(probe);
+  });
+
+  test("partitions plugin-rewritten WebSocket dial destinations and resolved proxies", async () => {
+    process.env.HTTPS_PROXY = "http://proxy-egress.test:8080";
+    const unregister = registerUpstreamRewriter("fixture-sidecar", target => {
+      const route = target.headers.get("x-fixture-route");
+      if (route === "sidecar-a") target.url = "ws://127.0.0.1:8787/backend-api/codex/responses";
+      if (route === "sidecar-b") target.url = "ws://127.0.0.1:8788/backend-api/codex/responses";
+    });
+    try {
+      const harness = createHarness();
+      const initFor = (route: string): RequestInit => ({
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: "Bearer test", "x-fixture-route": route },
+        body: JSON.stringify({ model: "gpt-5.5", stream: true, input: "hello" }),
+      });
+      FakeWebSocket.script = FAILURE_SCRIPTS["close-1011"];
+      for (let i = 0; i < 2; i += 1) {
+        const response = await harness.send(initFor("sidecar-a"));
+        expect(response.status).toBe(502);
+        await drain(response);
+      }
+      expect(FakeWebSocket.instances).toHaveLength(2);
+      expect(FakeWebSocket.instances.map(ws => [ws.url, ws.proxy])).toEqual([
+        ["ws://127.0.0.1:8787/backend-api/codex/responses", undefined],
+        ["ws://127.0.0.1:8787/backend-api/codex/responses", undefined],
+      ]);
+
+      FakeWebSocket.script = ws => {
+        ws.emit("open", {});
+        ws.emit("message", { data: JSON.stringify({ type: "response.completed", response: { id: "r-sidecar", status: "completed", output: [] } }) });
+      };
+      const otherSidecar = await harness.send(initFor("sidecar-b"));
+      expect(otherSidecar.status).toBe(200);
+      await drain(otherSidecar);
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      expect(FakeWebSocket.instances[2]!.url).toBe("ws://127.0.0.1:8788/backend-api/codex/responses");
+      expect(harness.httpCalls).toHaveLength(0);
+
+      const preferredA = await harness.send(initFor("sidecar-a"));
+      expect(preferredA.status).toBe(200);
+      await drain(preferredA);
+      expect(FakeWebSocket.instances).toHaveLength(3);
+      expect(harness.httpCalls).toHaveLength(1);
+    } finally {
+      unregister();
     }
   });
 

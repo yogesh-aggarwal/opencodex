@@ -33,7 +33,7 @@ import { markAttemptWire } from "./attempt-wire-marks";
 import { codexWsCreateFrameExceedsLimit, type CodexWsPreOutputRefusalHold } from "./codex-ws-wire";
 import { isLoopbackUrl, rewriteWebSocketDial } from "../../plugins/upstream-hooks";
 import { outboundCredentials } from "../../lib/outbound-credential-registry";
-import type { CodexWsCooldownExchange } from "./codex-ws-cooldown";
+import type { CodexWsCooldownDecision, CodexWsCooldownExchange } from "./codex-ws-cooldown";
 export { CODEX_WS_LIVENESS_PING_INTERVAL_MS, CODEX_WS_RESPONSE_PRELUDE_TIMEOUT_MS, MAX_CODEX_WS_FRAME_BYTES, MAX_CODEX_WS_QUEUE_BYTES,
   MAX_CODEX_WS_CREATE_FRAME_BYTES, CODEX_WS_CREATE_FRAME_LIMIT_BYTES, codexWsCreateFrameExceedsLimit,
   isCodexWsQuotaObservedResponse, isCodexWsUpstreamResponse, isCodexWsPreludeProjection } from "./codex-ws-wire";
@@ -189,8 +189,9 @@ export async function codexWsUpstreamFetch(
   recoverPhysicalSend?: (send: () => Promise<void>, estimatedInputTokens: number) => Promise<boolean>,
   providerName?: string,
   onFrameSent?: (serviceTier: unknown, model?: unknown) => void,
-  cooldown?: CodexWsCooldownExchange,
+  resolveCooldown?: (dial: { url: string; proxy?: string }) => CodexWsCooldownDecision | undefined,
 ): Promise<Response> {
+  let cooldown: CodexWsCooldownExchange | undefined;
   const neutralFallback = <T>(run: () => T): T => {
     cooldown?.settleNeutral();
     return run();
@@ -246,6 +247,33 @@ export async function codexWsUpstreamFetch(
   // keys on WS + originator, so callers without the tag simply keep their own
   // provenance and scheduling.)
 
+  // Plugin rewrite runs per exchange, before the pool lookup. The dialled destination, its
+  // headers and its proxy are all part of the reuse identity, so a pooled socket is never
+  // reused for a different destination or with stale plugin headers.
+  let dial: ReturnType<typeof planCodexWsDial> | undefined;
+  if (resolveCooldown) {
+    let planned: ReturnType<typeof planCodexWsDial>;
+    try {
+      planned = planCodexWsDial(wsUrl, headers, proxy);
+    } catch {
+      return neutralFallback(() => wsFellBack(sseFallback(url, init), "session-unavailable"));
+    }
+    if (!planned || (explicitProxy && (planned.url !== wsUrl || planned.proxy !== explicitProxy))) {
+      return neutralFallback(() => sseFallback(url, init));
+    }
+    // Decide the optional transport cooldown from the final rewritten dial destination and proxy,
+    // after ordinary eligibility and before acquiring any WebSocket connection.
+    let decision: CodexWsCooldownDecision | undefined;
+    try {
+      decision = resolveCooldown({ url: planned.url, ...(planned.proxy !== undefined ? { proxy: planned.proxy } : {}) });
+    } catch {
+      decision = undefined;
+    }
+    if (decision?.transport === "https") return sseFallback(url, init);
+    if (decision?.transport === "wss") cooldown = decision.attempt;
+    dial = planned;
+  }
+
   // A local refusal is not a failed upgrade and must never enter the SSE fallback path.
   try {
     assertSendAdmission();
@@ -260,12 +288,12 @@ export async function codexWsUpstreamFetch(
   try {
     // Steering keeps a private physical connection across successor responses; it
     // must never enter the idle-socket pool or move to a different credential.
-    // Plugin rewrite runs per exchange, before the pool lookup. The dialled destination, its
-    // headers and its proxy are all part of the reuse identity, so a pooled socket is never
-    // reused for a different destination or with stale plugin headers.
-    const dial = planCodexWsDial(wsUrl, headers, proxy);
-    if (!dial || (explicitProxy && (dial.url !== wsUrl || dial.proxy !== explicitProxy))) {
-      return neutralFallback(() => sseFallback(url, init));
+    if (!dial) {
+      const planned = planCodexWsDial(wsUrl, headers, proxy);
+      if (!planned || (explicitProxy && (planned.url !== wsUrl || planned.proxy !== explicitProxy))) {
+        return neutralFallback(() => sseFallback(url, init));
+      }
+      dial = planned;
     }
     const finalCredentials = beforeDispatch?.finalCredentials;
     if (finalCredentials) {

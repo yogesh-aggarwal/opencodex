@@ -999,10 +999,7 @@ export function providerManagementConfigError(
       if (raw.upstreamWebsocket !== false) return "provider openai upstreamWebsocket must be false or omitted";
       delete canonicalCandidate.upstreamWebsocket;
     }
-    if (raw.upstreamWebsocketCooldown !== undefined) {
-      if (typeof raw.upstreamWebsocketCooldown !== "boolean") {
-        return "provider openai upstreamWebsocketCooldown must be a boolean";
-      }
+    if (Object.hasOwn(raw, "upstreamWebsocketCooldown")) {
       delete canonicalCandidate.upstreamWebsocketCooldown;
     }
     const canonical = seed && (options?.allowOperatorOverlays
@@ -1118,6 +1115,9 @@ export function providerManagementConfigError(
     typed,
   );
   if (preferHostedToolsError) return `provider ${name} ${preferHostedToolsError}`;
+  if (raw.upstreamWebsocketCooldown !== undefined && typeof raw.upstreamWebsocketCooldown !== "boolean") {
+    return `provider ${name} upstreamWebsocketCooldown must be a boolean`;
+  }
   if (raw.projectResponsesLiteHostedSearchHistory !== undefined && typeof raw.projectResponsesLiteHostedSearchHistory !== "boolean") {
     return `provider ${name} projectResponsesLiteHostedSearchHistory must be a boolean`;
   }

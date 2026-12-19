@@ -572,15 +572,25 @@ export function providerFetch(
         return httpFetch(input, init, reacquirePacing);
       }
       let cooldownAttempt: CodexWsCooldownAttempt | undefined;
-      if (provider.upstreamWebsocketCooldown === true
-        && !(options.nativeControl && (options.nativeControl.attached || options.nativeControl.relayActive))) {
-        const decision = decideCodexWsCooldown({
-          provider, providerName, url: input, accountId: options.codexPoolAccountId?.(),
-          egress, explicitWsProxy, body: init.body, submission: options.codexWsCooldownSubmission,
-        });
-        if (decision?.transport === "https") return httpFetch(input, init, reacquirePacing);
-        cooldownAttempt = decision?.transport === "wss" ? decision.attempt : undefined;
-      }
+      const cooldownAllowed = provider.upstreamWebsocketCooldown === true
+        && provider.codexAccountMode !== "direct"
+        && !(options.nativeControl && !options.nativeControl.ended);
+      const resolveCooldown = cooldownAllowed
+        ? (dial: { url: string; proxy?: string }) => {
+            let decision: ReturnType<typeof decideCodexWsCooldown>;
+            try {
+              decision = decideCodexWsCooldown({
+                provider, providerName, url: input, accountId: options.codexPoolAccountId?.(),
+                egress, explicitWsProxy, body: init.body, submission: options.codexWsCooldownSubmission,
+                dialIdentity: dial,
+              });
+            } catch {
+              decision = undefined;
+            }
+            cooldownAttempt = decision?.transport === "wss" ? decision.attempt : undefined;
+            return decision;
+          }
+        : undefined;
       // The fallback has to be the same HTTP fetch the non-WS branch would have
       // used, protocol pin included: a WS turn that falls back is serving the
       // request over HTTP, and dropping the provider's `upstreamHttpVersion`
@@ -619,7 +629,7 @@ export function providerFetch(
               recoveryDispatch = body => { dispatch(); options.onRecoveryPhysicalDispatch?.(body); };
               try { await send(); } finally { recoveryDispatch = undefined; }
             }, estimatedInputTokens) : false, options.providerName, observe && ((serviceTier, model) => observe({ serviceTier, model })),
-            cooldownAttempt);
+            resolveCooldown);
           return cooldownAttempt
             ? pending.catch(error => { cooldownAttempt?.settleNeutral(); throw error; })
             : pending;

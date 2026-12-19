@@ -189,6 +189,37 @@ describe("codex WebSocket cooldown state machine", () => {
     expect(h.state.decide(KEY, "during-preference")).toEqual({ transport: "https", reason: "http-preference" });
   });
 
+  test("keeps the preference-to-probe phase after failure history ages out at preference expiry", () => {
+    const h = harness();
+    const first = h.state.decide(KEY, "aging-1");
+    if (first?.transport === "wss") fail(first.attempt);
+    h.advance(CODEX_WS_COOLDOWN_FAILURE_WINDOW_MS - 1_000);
+    const second = h.state.decide(KEY, "aging-2");
+    expect(second).toMatchObject({ transport: "wss", reason: "ws" });
+    if (second?.transport === "wss") fail(second.attempt);
+    expect(h.state.decide(KEY, "aging-preference")).toEqual({ transport: "https", reason: "http-preference" });
+
+    h.advance(CODEX_WS_COOLDOWN_PREFERENCE_MS);
+    const probe = h.state.decide(KEY, "aging-probe");
+    expect(probe).toMatchObject({ transport: "wss", reason: "probe" });
+    expect(h.state.decide(KEY, "aging-concurrent")).toEqual({ transport: "https", reason: "probe-active" });
+  });
+
+  test("claims a replacement exclusive probe after an abandoned probe lease and failure history age out", () => {
+    const h = harness();
+    openPreference(h);
+    h.advance(CODEX_WS_COOLDOWN_PREFERENCE_MS);
+    const firstProbe = h.state.decide(KEY, "stale-probe");
+    expect(firstProbe).toMatchObject({ transport: "wss", reason: "probe" });
+    h.advance(CODEX_WS_COOLDOWN_FAILURE_WINDOW_MS - CODEX_WS_COOLDOWN_PREFERENCE_MS + 1_000);
+
+    const replacement = h.state.decide(KEY, "replacement-probe");
+    expect(replacement).toMatchObject({ transport: "wss", reason: "probe" });
+    expect(h.state.decide(KEY, "replacement-concurrent")).toEqual({ transport: "https", reason: "probe-active" });
+    if (firstProbe?.transport === "wss") firstProbe.attempt.settle("recovered");
+    expect(h.state.decide(KEY, "stale-recovery")).toEqual({ transport: "https", reason: "probe-active" });
+  });
+
   test("keeps a live probe exclusive through long streams and activity extension, reclaims abandoned leases at the deadline", () => {
     const h = harness();
     const probe = claimProbe(h);
@@ -299,10 +330,12 @@ describe("codex WebSocket cooldown identity and provider gating", () => {
     expect(decideCodexWsCooldown({ ...base, provider: canonicalProvider({ upstreamWebsocketCooldown: undefined }) })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, provider: canonicalProvider({ baseUrl: "https://gateway.example/v1" }) })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, provider: canonicalProvider({ authMode: "key" }) })).toBeUndefined();
+    expect(decideCodexWsCooldown({ ...base, provider: canonicalProvider({ codexAccountMode: "direct" }) })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, url: CODEX_RESPONSES_WS_URL })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, accountId: null })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, accountId: "" })).toBeUndefined();
     expect(decideCodexWsCooldown({ ...base, egress: directEgress })).toBeUndefined();
+    expect(codexWsCooldownRouteKey({ ...base, provider: canonicalProvider({ codexAccountMode: "direct" }) })).toBeUndefined();
 
     expect(isViableCodexWsCooldownHttpBody(validBody)).toBe(true);
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", input: "x" }))).toBe(false);
@@ -312,6 +345,8 @@ describe("codex WebSocket cooldown identity and provider gating", () => {
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", previous_response_id: "resp" }))).toBe(false);
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", conversation: "conv" }))).toBe(false);
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", generate: false }))).toBe(false);
+    expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", background: true }))).toBe(false);
+    expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", background: false }))).toBe(true);
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", type: "response.create" }))).toBe(false);
     expect(isViableCodexWsCooldownHttpBody(JSON.stringify({ model: "m", stream: true, input: "x", previous_response_id: null }))).toBe(true);
   });
