@@ -17,6 +17,7 @@ import {
   type ServiceTierContext,
 } from "./cost";
 import type { UsageSummaryTotals } from "./summary";
+import { usageDisplayTotalTokens } from "./totals";
 
 
 export interface EntryCostInfo {
@@ -77,13 +78,18 @@ export function computeEntryCost(entry: PersistedUsageEntry): EntryCostInfo {
 
 export function addEstimatedCost(
   totals: UsageSummaryTotals,
-  entry: Pick<PersistedUsageEntry, "usageStatus" | "usage" | "attempts">,
+  entry: Pick<PersistedUsageEntry, "usageStatus" | "usage" | "totalTokens" | "attempts">,
   costInfo: EntryCostInfo,
 ): void {
   // A row of attempts reads `unreported` when any leg lacks usage. Once one leg is measured the row
   // is metered and the attempt-level pricing decides, matching the model and provider breakdowns.
-  const measuredAttempt = entry.attempts?.some(attempt => attempt.usage && isMeasuredStatus(attempt.usageStatus));
-  if (!measuredAttempt
+  const measuredAttempt = entry.attempts?.some(attempt =>
+    usageDisplayTotalTokens(attempt.usage, attempt.totalTokens) !== undefined
+    && isMeasuredStatus(attempt.usageStatus));
+  const measuredRow = usageDisplayTotalTokens(entry.usage, entry.totalTokens) !== undefined
+    && isMeasuredStatus(entry.usageStatus);
+  const metered = entry.attempts?.length ? measuredAttempt === true : measuredRow;
+  if (!metered
     && (entry.usageStatus === "unreported" || entry.usageStatus === "unsupported"
       || (!entry.usage && !entry.attempts?.length))) {
     totals.unmeteredRequests += 1;

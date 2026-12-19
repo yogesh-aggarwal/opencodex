@@ -59,6 +59,7 @@ import { findXaiProvider, resolveXaiImageAuthToken } from "../images/plan";
 import { callXaiImages, XAI_DEFAULT_IMAGE_MODEL, XAI_MAX_EDIT_IMAGES } from "../images/xai-client";
 import type { AdmissionLease } from "../lib/admission";
 import { codexAccountSelectionForTurn } from "./lifecycle";
+import { extractImageResponseUsage } from "./image-usage";
 import { codexModelAvailabilityErrorResponse } from "./responses/codex-auth-error";
 
 export type ImagesEndpoint = "generations" | "edits";
@@ -1008,6 +1009,16 @@ export async function handleImages(
         "upstream_error",
         `image ${endpoint} response too large (exceeded ${IMAGES_RESPONSE_MAX_BYTES} bytes)`,
       );
+    }
+    if (upstreamResponse.status >= 200 && upstreamResponse.status < 300 && upstreamResponse.body !== null) {
+      const captured = extractImageResponseUsage(observed.bytes);
+      if (captured?.usage) {
+        logCtx.usage = captured.usage;
+        logCtx.usageWireParsed = true;
+      } else if (captured?.totalTokens !== undefined) {
+        logCtx.usageReportedTotalTokens = captured.totalTokens;
+        logCtx.usageWireParsed = true;
+      }
     }
     const relayHeaders: Record<string, string> = {};
     const contentType = upstreamResponse.headers.get("content-type");

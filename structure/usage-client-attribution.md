@@ -223,6 +223,19 @@ undeclared fields, and the hub computes it only for the authenticated key. Tests
 validates app categories against the backend roster, and `gui/tests/usage-app-breakdown.test.tsx`
 checks that the source picker exposes the same categories apart from its all-app option.
 
+`src/usage/token-coverage.ts` and `src/usage/summary.ts` carry an optional `tokenCoverage`
+`{ measured, total }` count beside every token total. Summary, day and app denominators count
+requests; daily-model, model, provider and account denominators count attributions in attempts.
+`measured` increments only for a defined `usageDisplayTotalTokens` value (including measured zero)
+whose status is `reported` or `estimated`. A total-only reported observation contributes to day
+totals and day coverage outside the detailed usage block, while detailed summary model/provider
+totals and coverage remain under that block's gate. Partition merges and accumulator clones copy the
+counts, and absent legacy coverage stays absent rather than becoming zero known requests.
+`src/server/management/usage-summary-cache.ts` and `src/server/management/usage-aggregate-cache.ts`
+version this derived state and rebuild or discard incompatible cached aggregates; `src/remote/hub-usage.ts`
+accepts the optional counts. `tests/usage/usage-token-coverage.test.ts` and
+`gui/tests/usage-token-coverage.test.tsx` cover the counts, total-only cases, cache reload and display.
+
 The unconfigured-key filter compares configured-admission rows to a captured snapshot of all
 currently configured key IDs; it does not prove historical deletion or device identity. Its
 snapshot is included in filtered-cache identity. `src/usage/source-facets.ts` folds the bounded

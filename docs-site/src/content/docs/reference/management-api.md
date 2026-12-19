@@ -455,6 +455,20 @@ No provider, model, or API-key identifier is shortened to make a row fit. An abs
 that every ledger record was valid. This is separate from `historyTruncated`, `entriesTruncated`,
 and token measurement coverage.
 
+`GET /api/usage` reports an optional `tokenCoverage` object `{ measured, total }` beside token
+totals on the summary, each day, each daily model, model, provider, app, and account row. The
+denominator uses the row's attribution unit (requests for summary, day, and app rows; attempts for
+daily model, model, provider, and account rows), and `measured` counts defined display totals whose
+status is `reported` or `estimated`, including measured zero. A reported total-only observation
+contributes to day totals and coverage without an input/output split or price; detailed summary
+model/provider totals and coverage keep the existing usage-detail gate. Older responses may omit
+`tokenCoverage`; absent legacy coverage is not treated as zero known requests, and incompatible
+cached aggregates are rebuilt. The dashboard renders absent coverage with its prior numeric
+display, unknown coverage as **Unavailable**, and mixed coverage as the known subtotal with a
+partial marker and reported/total count. Standalone image generation and edit responses capture
+reported usage only from successful complete JSON and never double-count hosted Responses
+image-tool usage.
+
 The JEV projection reports decision counts and gates, applied versus fail-open picks, decision
 latency/confidence, TypeSafe-reported decision tokens, physical target send counts, available model
 token/cache totals, reasoning-effort picks, and requests that sent to a target other than JEV's

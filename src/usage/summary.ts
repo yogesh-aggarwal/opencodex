@@ -25,8 +25,10 @@ export {
   type EntryCostInfo,
 };
 import { type AttemptCostEstimate, type CostEstimate, isMeasuredStatus, tokensPerSecond } from "./cost";
+import type { UsageTokenCoverage } from "./token-coverage";
 
 export { cacheObservationFromUsage, cacheTokensFromUsage } from "./cache-provenance";
+export type { UsageTokenCoverage } from "./token-coverage";
 
 /**
  * Canonical range members. The warm-up loop in the management usage route
@@ -57,6 +59,8 @@ export interface UsageSummaryTotals {
   cacheCreationInputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  /** Absent on legacy services that predate token display coverage. */
+  tokenCoverage?: UsageTokenCoverage;
   coverageRatio: number;
   /** Display-time estimated cost in USD for the filtered window (WP6, devlog 004).
    *  Sums per-request estimateRequestCost / per-attempt combo costs; requests whose
@@ -109,6 +113,7 @@ export interface UsageDay {
   measuredRequests: number;
   reportedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   /** Display-time estimated cost for this local day, summed from its model rows. */
   estimatedCostUsd: number;
   models: UsageDayModel[];
@@ -122,6 +127,7 @@ export interface UsageDayModel {
   requests: number;
   attemptCount: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadInputTokens?: number;
@@ -144,6 +150,7 @@ export interface UsageModel {
   reportedRequests: number;
   estimatedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   inputTokens: number;
   outputTokens: number;
   /** Aggregate output throughput for this row (#6309): summed measured tokens over summed duration. */
@@ -171,6 +178,7 @@ export interface UsageProvider {
   reportedRequests: number;
   estimatedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   inputTokens?: number;
   outputTokens?: number;
   /**
@@ -207,6 +215,7 @@ export interface UsageAccount {
   cacheCreationInputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   usageCoverageRatio: number;
   estimatedCostUsd?: number;
   pricedAttempts: number;
@@ -352,6 +361,7 @@ function blankTotals(): UsageSummaryTotals {
     cacheCreationInputTokens: 0,
     reasoningOutputTokens: 0,
     totalTokens: 0,
+    tokenCoverage: { measured: 0, total: 0 },
     coverageRatio: 0,
     estimatedCostUsd: 0,
     pricedRequests: 0,
@@ -524,19 +534,25 @@ function bumpStatus(totals: UsageSummaryTotals, status: UsageStatus): void {
 
 function addTokens(
   totals: UsageSummaryTotals,
-  entry: Pick<PersistedUsageEntry, "usage" | "totalTokens">,
+  entry: Pick<PersistedUsageEntry, "usage" | "totalTokens" | "usageStatus">,
 ): void {
-  if (!entry.usage) return;
-  totals.inputTokens += entry.usage.inputTokens;
-  totals.outputTokens += entry.usage.outputTokens;
-  const { read, creation } = cacheTokensFromUsage(entry.usage);
-  if (typeof read === "number") {
-    totals.cachedInputTokens += read;
-    totals.cacheReadInputTokens += read;
+  const displayTotal = usageDisplayTotalTokens(entry.usage, entry.totalTokens);
+  if (entry.usage) {
+    totals.inputTokens += entry.usage.inputTokens;
+    totals.outputTokens += entry.usage.outputTokens;
+    const { read, creation } = cacheTokensFromUsage(entry.usage);
+    if (typeof read === "number") {
+      totals.cachedInputTokens += read;
+      totals.cacheReadInputTokens += read;
+    }
+    if (typeof creation === "number") totals.cacheCreationInputTokens += creation;
+    if (typeof entry.usage.reasoningOutputTokens === "number") totals.reasoningOutputTokens += entry.usage.reasoningOutputTokens;
   }
-  if (typeof creation === "number") totals.cacheCreationInputTokens += creation;
-  if (typeof entry.usage.reasoningOutputTokens === "number") totals.reasoningOutputTokens += entry.usage.reasoningOutputTokens;
-  totals.totalTokens += usageDisplayTotalTokens(entry.usage, entry.totalTokens) ?? 0;
+  if (displayTotal !== undefined) totals.totalTokens += displayTotal;
+  if (totals.tokenCoverage) {
+    totals.tokenCoverage.total += 1;
+    if (displayTotal !== undefined && isMeasuredStatus(entry.usageStatus)) totals.tokenCoverage.measured += 1;
+  }
 }
 
 /**
@@ -638,6 +654,8 @@ interface UsageModelAccumulator {
   attemptCount: number;
   dayTotalTokens: number;
   summaryTotalTokens: number;
+  dayTokenCoverage: number;
+  summaryTokenCoverage: number;
   inputTokens: number;
   outputTokens: number;
   cacheReadInputTokens: number;
@@ -670,6 +688,7 @@ interface UsageAccountAccumulator {
   cacheCreationInputTokens: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  tokenCoverage: number;
   estimatedCostUsd?: number;
   pricedAttempts: number;
   unpricedAttempts: number;
@@ -822,12 +841,22 @@ function mergeTotals(target: UsageSummaryTotals, source: UsageSummaryTotals): vo
   target.throughputOutputTokens = mergeOptionalTotal(target.throughputOutputTokens, source.throughputOutputTokens);
   target.throughputDurationMs = mergeOptionalTotal(target.throughputDurationMs, source.throughputDurationMs);
   target.throughputSamples = mergeOptionalTotal(target.throughputSamples, source.throughputSamples);
+  target.tokenCoverage = mergeTokenCoverage(target.tokenCoverage, source.tokenCoverage);
 }
 
 /** Sum an optional total. Absent on one side means "not computed there", so it contributes nothing. */
 function mergeOptionalTotal(target: number | undefined, source: number | undefined): number | undefined {
   if (target === undefined && source === undefined) return undefined;
   return (target ?? 0) + (source ?? 0);
+}
+
+/** An absent coverage denominator stays unknown; it is never reinterpreted as zero covered rows. */
+function mergeTokenCoverage(
+  target: UsageTokenCoverage | undefined,
+  source: UsageTokenCoverage | undefined,
+): UsageTokenCoverage | undefined {
+  if (!target || !source) return undefined;
+  return { measured: target.measured + source.measured, total: target.total + source.total };
 }
 
 function blankModelAccumulator(
@@ -845,6 +874,8 @@ function blankModelAccumulator(
     attemptCount: 0,
     dayTotalTokens: 0,
     summaryTotalTokens: 0,
+    dayTokenCoverage: 0,
+    summaryTokenCoverage: 0,
     inputTokens: 0,
     outputTokens: 0,
     cacheReadInputTokens: 0,
@@ -876,6 +907,8 @@ function mergeModelAccumulator(target: UsageModelAccumulator, source: UsageModel
   target.attemptCount += source.attemptCount;
   target.dayTotalTokens += source.dayTotalTokens;
   target.summaryTotalTokens += source.summaryTotalTokens;
+  target.dayTokenCoverage += source.dayTokenCoverage;
+  target.summaryTokenCoverage += source.summaryTokenCoverage;
   target.inputTokens += source.inputTokens;
   target.outputTokens += source.outputTokens;
   target.cacheReadInputTokens += source.cacheReadInputTokens;
@@ -928,6 +961,7 @@ function mergeAccountAccumulator(target: UsageAccountAccumulator, source: UsageA
   target.cacheCreationInputTokens += source.cacheCreationInputTokens;
   target.reasoningOutputTokens += source.reasoningOutputTokens;
   target.totalTokens += source.totalTokens;
+  target.tokenCoverage += source.tokenCoverage;
   if (source.estimatedCostUsd !== undefined) {
     target.estimatedCostUsd = (target.estimatedCostUsd ?? 0) + source.estimatedCostUsd;
   }
@@ -1058,6 +1092,7 @@ function buildDayModels(
     requests: requestCountsFor(model).requests,
     attemptCount: model.attemptCount,
     totalTokens: model.dayTotalTokens,
+    tokenCoverage: { measured: model.dayTokenCoverage, total: model.attemptCount },
     inputTokens: model.inputTokens,
     outputTokens: model.outputTokens,
     cacheReadInputTokens: model.cacheReadInputTokens,
@@ -1090,6 +1125,7 @@ function buildUsageModels(
       reportedRequests: counts.reportedRequests,
       estimatedRequests: counts.estimatedRequests,
       totalTokens: model.summaryTotalTokens,
+      tokenCoverage: { measured: model.summaryTokenCoverage, total: model.attemptCount },
       inputTokens: model.inputTokens,
       outputTokens: model.outputTokens,
       ...(model.throughputDurationMs > 0
@@ -1135,6 +1171,7 @@ function buildUsageProviders(
         reportedRequests: counts.reportedRequests,
         estimatedRequests: counts.estimatedRequests,
         totalTokens: provider.summaryTotalTokens,
+        tokenCoverage: { measured: provider.summaryTokenCoverage, total: provider.attemptCount },
         inputTokens: provider.inputTokens,
         outputTokens: provider.outputTokens,
         ...(provider.throughputDurationMs > 0
@@ -1175,6 +1212,7 @@ function buildUsageAccounts(accounts: Map<string, UsageAccountAccumulator>): Usa
       cacheCreationInputTokens: account.cacheCreationInputTokens,
       reasoningOutputTokens: account.reasoningOutputTokens,
       totalTokens: account.totalTokens,
+      tokenCoverage: { measured: account.tokenCoverage, total: account.attemptCount },
       usageCoverageRatio: account.attemptCount === 0 ? 0 : account.measuredAttempts / account.attemptCount,
       ...(account.estimatedCostUsd !== undefined ? { estimatedCostUsd: account.estimatedCostUsd } : {}),
       pricedAttempts: account.pricedAttempts,
@@ -1279,10 +1317,14 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
       for (const [label, account] of partition.accounts) {
         accounts.set(label, cloneAccountAccumulator(account));
       }
+      const cloneTotals = (totals: UsageSummaryTotals): UsageSummaryTotals => ({
+        ...totals,
+        ...(totals.tokenCoverage ? { tokenCoverage: { ...totals.tokenCoverage } } : {}),
+      });
       cloned.partitions.set(key, {
         ...partition,
-        totals: { ...partition.totals },
-        apps: new Map([...partition.apps].map(([client, totals]) => [client, { ...totals }])),
+        totals: cloneTotals(partition.totals),
+        apps: new Map([...partition.apps].map(([client, totals]) => [client, cloneTotals(totals)])),
         models,
         ...(providers ? { providers } : {}),
         accounts,
@@ -1342,6 +1384,8 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
   ): void {
     if (attribution.hasUnresolvedRequestedModel) breakdown.hasUnresolvedRequestedModel = true;
     breakdown.attemptCount += 1;
+    const displayTotal = usageDisplayTotalTokens(attribution.usage, attribution.totalTokens);
+    const measuredTotal = displayTotal !== undefined && isMeasuredStatus(attribution.usageStatus);
     if (attribution.usage) {
       breakdown.inputTokens += attribution.usage.inputTokens;
       breakdown.outputTokens += attribution.usage.outputTokens;
@@ -1363,9 +1407,11 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
       }
       if (typeof read === "number") breakdown.cacheReadInputTokens += read;
       if (typeof creation === "number") breakdown.cacheCreationInputTokens += creation;
-      breakdown.summaryTotalTokens += usageDisplayTotalTokens(attribution.usage, attribution.totalTokens) ?? 0;
+      breakdown.summaryTotalTokens += displayTotal ?? 0;
+      if (measuredTotal) breakdown.summaryTokenCoverage += 1;
     }
-    breakdown.dayTotalTokens += usageDisplayTotalTokens(attribution.usage, attribution.totalTokens) ?? 0;
+    breakdown.dayTotalTokens += displayTotal ?? 0;
+    if (measuredTotal) breakdown.dayTokenCoverage += 1;
     if (estimate) breakdown.estimatedCostUsd = (breakdown.estimatedCostUsd ?? 0) + estimate.cost.total;
   }
 
@@ -1461,6 +1507,7 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
         cacheCreationInputTokens: 0,
         reasoningOutputTokens: 0,
         totalTokens: 0,
+        tokenCoverage: 0,
         pricedAttempts: 0,
         unpricedAttempts: 0,
       };
@@ -1468,22 +1515,26 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
       this.estimatedRetainedBytes += ESTIMATED_BREAKDOWN_BYTES + label.length * 2;
     }
     account.attemptCount += 1;
-    if (!attribution.usage || !isMeasuredStatus(attribution.usageStatus)) {
+    const displayTotal = usageDisplayTotalTokens(attribution.usage, attribution.totalTokens);
+    if (displayTotal === undefined || !isMeasuredStatus(attribution.usageStatus)) {
       account.unmeteredAttempts += 1;
       return label;
     }
     account.measuredAttempts += 1;
+    account.tokenCoverage += 1;
     if (attribution.usageStatus === "reported") account.reportedAttempts += 1;
     else if (attribution.usageStatus === "estimated") account.estimatedAttempts += 1;
-    account.inputTokens += attribution.usage.inputTokens;
-    account.outputTokens += attribution.usage.outputTokens;
-    const { read, creation } = cacheTokensFromUsage(attribution.usage);
-    if (typeof read === "number") account.cacheReadInputTokens += read;
-    if (typeof creation === "number") account.cacheCreationInputTokens += creation;
-    if (typeof attribution.usage.reasoningOutputTokens === "number") {
-      account.reasoningOutputTokens += attribution.usage.reasoningOutputTokens;
+    if (attribution.usage) {
+      account.inputTokens += attribution.usage.inputTokens;
+      account.outputTokens += attribution.usage.outputTokens;
+      const { read, creation } = cacheTokensFromUsage(attribution.usage);
+      if (typeof read === "number") account.cacheReadInputTokens += read;
+      if (typeof creation === "number") account.cacheCreationInputTokens += creation;
+      if (typeof attribution.usage.reasoningOutputTokens === "number") {
+        account.reasoningOutputTokens += attribution.usage.reasoningOutputTokens;
+      }
     }
-    account.totalTokens += usageDisplayTotalTokens(attribution.usage, attribution.totalTokens) ?? 0;
+    account.totalTokens += displayTotal;
     if (estimate) {
       account.pricedAttempts += 1;
       account.estimatedCostUsd = (account.estimatedCostUsd ?? 0) + estimate.cost.total;
@@ -1673,6 +1724,7 @@ class StreamingUsageSummaryAccumulator implements UsageSummaryAccumulator {
         measuredRequests: day.totals.measuredRequests,
         reportedRequests: day.totals.reportedRequests,
         totalTokens: day.totals.totalTokens,
+        ...(day.totals.tokenCoverage ? { tokenCoverage: { ...day.totals.tokenCoverage } } : {}),
         estimatedCostUsd: day.totals.estimatedCostUsd,
         models: buildDayModels(day.models, day.modelOverlaps),
       }));

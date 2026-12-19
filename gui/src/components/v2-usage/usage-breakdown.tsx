@@ -6,6 +6,7 @@ import { formatProviderDisplayName } from "../../provider-icons";
 import { modelLabel } from "../../model-display";
 import { IconSearch } from "../../icons";
 import { cn } from "@/lib/utils";
+import { TokenValue } from "./token-value";
 import {
   cacheHitRateTitle, formatOptionalPct, formatOptionalTokens, formatPct, hasThroughput, throughputTitle,
   type UsageApp, type UsageModel, type UsageProvider, type UsageSummaryTotals,
@@ -177,7 +178,7 @@ export function UsageModelsTable({
                     <span className="usage-cell-sub">{providerName}</span>
                   </td>
                   <td className="num">
-                    <span className="usage-cell-main mono">{formatTokens(model.totalTokens, locale)}</span>
+                    <span className="usage-cell-main mono"><TokenValue tokens={model.totalTokens} coverage={model.tokenCoverage} locale={locale} t={t} /></span>
                     <ShareBar ratio={model.shareRatio} />
                   </td>
                   <td className="num"><UsageListPrice row={model} locale={locale} t={t} /></td>
@@ -250,7 +251,7 @@ export function UsageAppsTable({ apps, locale, t }: { apps?: UsageApp[]; locale:
               <tr key={`${app.client}:${app.name ?? app.legacyWire ?? ""}`}>
                 <td className="font-medium text-fg" title={app.name ? t("usageV2.namedClientHelp") : undefined}>{label(app)}</td>
                 <td><ShareBar ratio={app.shareRatio} /></td>
-                <td className="num mono">{formatTokens(app.totalTokens, locale)}</td>
+                <td className="num mono"><TokenValue tokens={app.totalTokens} coverage={app.tokenCoverage} locale={locale} t={t} /></td>
                 <td className="num"><UsageListPrice row={app} locale={locale} t={t} /></td>
                 <td className="num">{app.requests}</td><td className="num">{app.measuredRequests}</td>
               </tr>
@@ -289,7 +290,7 @@ export function UsageProvidersTable({ providers, locale, t }: { providers: Usage
               <tr key={provider.provider}>
                 <td className="font-medium text-fg">{formatProviderDisplayName(provider.provider, t)}</td>
                 <td><ShareBar ratio={provider.shareRatio} /></td>
-                <td className="num mono">{formatTokens(provider.totalTokens, locale)}</td>
+                <td className="num mono"><TokenValue tokens={provider.totalTokens} coverage={provider.tokenCoverage} locale={locale} t={t} /></td>
                 <td className="num"><UsageListPrice row={provider} locale={locale} t={t} /></td>
                 <td className="num">{provider.requests}</td>
                 <td className="num">{provider.measuredRequests}</td>

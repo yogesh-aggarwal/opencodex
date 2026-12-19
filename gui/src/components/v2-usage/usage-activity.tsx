@@ -5,9 +5,10 @@ import { formatTokens } from "../../format-tokens";
 import { modelLabel } from "../../model-display";
 import { SegmentedControl } from "@/components/ui-v2/segmented-control";
 import { cn } from "@/lib/utils";
+import { TokenValue } from "./token-value";
 import {
   chartTipPosition, dayDetail, formatCalendarDate, niceCeiling,
-  type Heatmap, type HeatmapCell, type UsageDay,
+  type Heatmap, type HeatmapCell, type UsageDay, type UsageTokenCoverage,
 } from "./usage-model";
 
 /*
@@ -75,10 +76,10 @@ function DayBars({ bars, locale, t }: { bars: UsageDay[]; locale: Locale; t: TFn
                   }}
                 >
                   <span className="absolute inset-x-0 inset-y-0 rounded-[4px] bg-transparent transition-colors group-hover:bg-surface-2/60" aria-hidden="true" />
-                  {few && day.totalTokens > 0 && (
+                  {few && day.totalTokens > 0 && day.tokenCoverage?.measured !== 0 && (
                     <span className="daybar-count absolute left-1/2 -translate-x-1/2 text-[11px] font-medium text-fg-muted tabular-nums"
                       style={{ bottom: `calc(${pct}% + 4px)` }}>
-                      {formatTokens(day.totalTokens, locale)}
+                      <TokenValue tokens={day.totalTokens} coverage={day.tokenCoverage} locale={locale} t={t} />
                     </span>
                   )}
                   <span
@@ -113,12 +114,25 @@ function DayBars({ bars, locale, t }: { bars: UsageDay[]; locale: Locale; t: TFn
           <div className="daybar-tip-date">{formatCalendarDate(activeDay.date, locale)}</div>
           <div className="daybar-tip-row">
             <span>{t("usage.heatmap.tooltipRequests", { requests: activeDay.requests })}</span>
-            <span className="daybar-tip-val">{t("usage.heatmap.tooltipTokens", { tokens: formatTokens(activeDay.totalTokens, locale) })}</span>
+            <TokenValue
+              className="daybar-tip-val"
+              tokens={activeDay.totalTokens}
+              coverage={activeDay.tokenCoverage}
+              locale={locale}
+              t={t}
+              formatKnown={formatted => t("usage.heatmap.tooltipTokens", { tokens: formatted })}
+            />
           </div>
           {activeDay.models.slice(0, 8).map(model => (
             <div key={`${model.provider}/${model.model}`} className="daybar-tip-row">
               <span className="daybar-tip-name">{modelLabel(model.model)}</span>
-              <span className="daybar-tip-val">{formatTokens(model.totalTokens, locale)}</span>
+              <TokenValue
+                className="daybar-tip-val"
+                tokens={model.totalTokens}
+                coverage={model.tokenCoverage}
+                locale={locale}
+                t={t}
+              />
             </div>
           ))}
         </UsageChartOverlay>
@@ -229,7 +243,15 @@ function CalendarHeatmap({ heatmap, locale, t }: { heatmap: Heatmap; locale: Loc
         return (
           <UsageChartOverlay className="heatmap-tip" anchor={tip.anchor}>
             <div className="heatmap-tip-date">{formatCalendarDate(cell.date, locale)}</div>
-            <div className="heatmap-tip-val">{t("usage.heatmap.tooltipTokens", { tokens: formatTokens(cell.totalTokens, locale) })}</div>
+            <div className="heatmap-tip-val">
+              <TokenValue
+                tokens={cell.totalTokens}
+                coverage={cell.tokenCoverage}
+                locale={locale}
+                t={t}
+                formatKnown={formatted => t("usage.heatmap.tooltipTokens", { tokens: formatted })}
+              />
+            </div>
             <div className="heatmap-tip-req muted">{t("usage.heatmap.tooltipRequests", { requests: cell.requests })}</div>
           </UsageChartOverlay>
         );
@@ -248,6 +270,7 @@ export function UsageHeatmapPanel({
   heatmap,
   bars,
   totalTokens,
+  tokenCoverage,
   locale,
   t,
 }: {
@@ -255,6 +278,7 @@ export function UsageHeatmapPanel({
   heatmap: Heatmap;
   bars: UsageDay[];
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   locale: Locale;
   t: TFn;
 }) {
@@ -265,7 +289,15 @@ export function UsageHeatmapPanel({
         <div className="flex min-w-0 flex-col gap-0.5">
           <h3 id="usage-heatmap-title" className="m-0 text-[15px] font-semibold text-fg">{t("usage.section.heatmap")}</h3>
           <span className="text-[13px] text-fg-muted tabular-nums">
-            {t("usageV2.chartCaption", { tokens: formatTokens(totalTokens, locale) })}
+            <TokenValue
+              tokens={totalTokens}
+              coverage={tokenCoverage}
+              locale={locale}
+              t={t}
+              formatKnown={formatted => t("usageV2.chartCaption", { tokens: formatted })}
+              formatPartial={formatted => t("usageV2.chartCaption", { tokens: formatted })}
+              formatUnknown={() => t("usageV2.chartCaptionUnavailable")}
+            />
           </span>
         </div>
         <SegmentedControl

@@ -12,7 +12,11 @@ export type CachedUsageSummary = UsageSummary & {
   snapshotWindowEnd: number | null;
 };
 
+export const USAGE_SUMMARY_CACHE_VERSION = 1;
+
 export interface UsageSummaryCacheEntry {
+  /** Version of derived token-coverage fields; an older entry is discarded instead of served. */
+  tokenCoverageVersion?: number;
   revisionKey: string;
   /** path/dev/ino/birthtime only; appends keep this stable. */
   identityKey: string;

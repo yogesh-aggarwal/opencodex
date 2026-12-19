@@ -87,6 +87,7 @@ import {
   discardUsageSummaryCacheEntry,
   getUsageSummaryCacheEntry,
   setUsageSummaryCacheEntry,
+  USAGE_SUMMARY_CACHE_VERSION,
 } from "./usage-summary-cache";
 import {
   getFilteredUsageAggregate,
@@ -395,6 +396,7 @@ export async function handleLogsUsageRoutes(ctx: ManagementContext): Promise<Res
         // Filtered responses have their own full-scan singleflight and never
         // read or write this cache.
         && !filterRequested
+        && cached.tokenCoverageVersion === USAGE_SUMMARY_CACHE_VERSION
         && cached.identityKey === identityKey
         && cached.maxReadBytes === effectiveReadLimit
         && cached.overlayVersion === userCostOverlayVersion()
@@ -478,6 +480,7 @@ export async function handleLogsUsageRoutes(ctx: ManagementContext): Promise<Res
                 ...baseReadMetadata,
               };
           setUsageSummaryCacheEntry(`${nextRange}:${nextSurface}`, {
+            tokenCoverageVersion: USAGE_SUMMARY_CACHE_VERSION,
             revisionKey,
             identityKey: snapshotIdentity,
             maxReadBytes: effectiveReadLimit,

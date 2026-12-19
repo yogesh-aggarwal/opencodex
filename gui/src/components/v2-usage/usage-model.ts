@@ -13,6 +13,21 @@ import type { UsageReadMetadata } from "../../usage-summary-resource";
 export type Range = "all" | "30d" | "7d";
 export type UsageSurface = "all" | "codex" | "claude" | "grok";
 
+/** Optional token display coverage from newer proxies; absent means legacy rendering. */
+export interface UsageTokenCoverage {
+  measured: number;
+  total: number;
+}
+
+export type TokenCoverageState = "legacy" | "known" | "unknown" | "partial";
+
+export interface TokenDisplay {
+  state: TokenCoverageState;
+  text: string;
+  partialMarker?: string;
+  coverageLabel?: string;
+}
+
 export interface UsageSummaryTotals {
   throughputTokensPerSec?: number;
   throughputSamples?: number;
@@ -29,6 +44,7 @@ export interface UsageSummaryTotals {
   cacheCreationInputTokens?: number;
   reasoningOutputTokens: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   coverageRatio: number;
   estimatedCostUsd?: number;
   pricedRequests?: number;
@@ -41,6 +57,7 @@ export interface UsageDayModel {
   provider: string;
   requests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
 }
 
 export interface UsageDay {
@@ -49,6 +66,7 @@ export interface UsageDay {
   measuredRequests: number;
   reportedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   /** Newer proxies price each day; older ones omit it. */
   estimatedCostUsd?: number;
   models: UsageDayModel[];
@@ -63,6 +81,7 @@ export interface UsageModel {
   reportedRequests: number;
   estimatedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   inputTokens: number;
   outputTokens: number;
   throughputTokensPerSec?: number;
@@ -89,6 +108,7 @@ export interface UsageProvider {
   reportedRequests: number;
   estimatedRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   throughputTokensPerSec?: number;
   throughputSamples?: number;
   /** API list-price estimate for the priced portion of this row. */
@@ -109,6 +129,7 @@ export interface UsageApp {
   requests: number;
   measuredRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   estimatedCostUsd?: number;
   pricedRequests: number;
   unpricedRequests: number;
@@ -150,6 +171,31 @@ export function formatOptionalTokens(value: number | undefined, locale: Locale, 
   return typeof value === "number" && Number.isFinite(value) && value >= 0
     ? formatTokens(value, locale)
     : unavailable;
+}
+
+export function tokenDisplay(
+  totalTokens: number,
+  coverage: UsageTokenCoverage | undefined,
+  locale: Locale,
+  t: TFn,
+): TokenDisplay {
+  if (!coverage) return { state: "legacy", text: formatTokens(totalTokens, locale) };
+  if (coverage.total === 0 || coverage.measured >= coverage.total) {
+    return { state: "known", text: formatTokens(totalTokens, locale) };
+  }
+  const coverageLabel = t("usageV2.tokenCoverageLabel", {
+    measured: coverage.measured,
+    total: coverage.total,
+  });
+  if (coverage.measured === 0) {
+    return { state: "unknown", text: t("usageV2.tokenUnavailable"), coverageLabel };
+  }
+  return {
+    state: "partial",
+    text: formatTokens(totalTokens, locale),
+    partialMarker: t("usageV2.tokenPartial"),
+    coverageLabel,
+  };
 }
 
 export function formatOptionalPct(value: number | null | undefined, unavailable: string): string {
@@ -211,6 +257,7 @@ export function lastDays(days: UsageDay[], count: number): UsageDay[] {
       measuredRequests: d?.measuredRequests ?? 0,
       reportedRequests: d?.reportedRequests ?? 0,
       totalTokens: d?.totalTokens ?? 0,
+      ...(d?.tokenCoverage ? { tokenCoverage: d.tokenCoverage } : {}),
       ...(d?.estimatedCostUsd !== undefined ? { estimatedCostUsd: d.estimatedCostUsd } : {}),
       models: d?.models ?? [],
     });
@@ -223,11 +270,29 @@ export function formatCalendarDate(date: string, locale: Locale): string {
   return new Intl.DateTimeFormat(locale, { dateStyle: "medium" }).format(new Date(`${date}T12:00:00`));
 }
 
-export function dayDetail(day: Pick<UsageDay, "date" | "requests" | "totalTokens">, locale: Locale, t: TFn): string {
+export function dayDetail(
+  day: Pick<UsageDay, "date" | "requests" | "totalTokens" | "tokenCoverage">,
+  locale: Locale,
+  t: TFn,
+): string {
+  const date = formatCalendarDate(day.date, locale);
+  const view = tokenDisplay(day.totalTokens, day.tokenCoverage, locale, t);
+  if (view.state === "unknown") {
+    return t("usageV2.dayDetailUnavailable", { date, requests: day.requests });
+  }
+  if (view.state === "partial" && day.tokenCoverage) {
+    return t("usageV2.dayDetailPartial", {
+      date,
+      requests: day.requests,
+      tokens: view.text,
+      measured: day.tokenCoverage.measured,
+      total: day.tokenCoverage.total,
+    });
+  }
   return t("usage.chart.dayDetail", {
-    date: formatCalendarDate(day.date, locale),
+    date,
     requests: day.requests,
-    tokens: formatTokens(day.totalTokens, locale),
+    tokens: view.text,
   });
 }
 
@@ -280,6 +345,7 @@ export interface HeatmapCell {
   date: string;
   requests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   level: 0 | 1 | 2 | 3 | 4;
   dayOfWeek: number;
 }
@@ -323,6 +389,7 @@ export function buildHeatmap(days: UsageDay[], customWindow = false): Heatmap {
       }
       pad(weekday);
       week.push({ date: day.date, requests: day.requests, totalTokens: day.totalTokens,
+        ...(day.tokenCoverage ? { tokenCoverage: day.tokenCoverage } : {}),
         level: bucketLevel(day.totalTokens, buckets), dayOfWeek: weekday });
     }
     if (week.length > 0) { pad(7); weeks.push(week); }
@@ -356,6 +423,7 @@ export function buildHeatmap(days: UsageDay[], customWindow = false): Heatmap {
       date: iso,
       requests: d?.requests ?? 0,
       totalTokens: d?.totalTokens ?? 0,
+      ...(d?.tokenCoverage ? { tokenCoverage: d.tokenCoverage } : {}),
       level: d ? bucketLevel(d.totalTokens, buckets) : 0,
       dayOfWeek: cursor.getDay(),
     });

@@ -3,6 +3,7 @@ import type { Locale, TFn } from "../../i18n/shared";
 import { formatTokens } from "../../format-tokens";
 import { formatEstimatedUsdValue as formatUsdEstimate } from "../../intl-formatters";
 import { IconInfo } from "../../icons";
+import { TokenValue } from "./token-value";
 import { formatPct, hasThroughput, throughputTitle, type UsageDay, type UsageSummaryTotals } from "./usage-model";
 
 /*
@@ -42,7 +43,7 @@ function Stat({ label, term, hint, value, spark, foot, meter }: {
   label: string;
   term?: string;
   hint?: string;
-  value: string;
+  value: ReactNode;
   spark?: number[];
   foot?: ReactNode;
   meter?: number;
@@ -111,7 +112,7 @@ export function UsageSummaryCards({
           />
           <Stat
             label={t("usage.card.totalTokens")}
-            value={formatTokens(summary.totalTokens, locale)}
+            value={<TokenValue tokens={summary.totalTokens} coverage={summary.tokenCoverage} locale={locale} t={t} />}
             spark={days.map(day => day.totalTokens)}
             foot={t("usageV2.tokensSplit", { input: formatTokens(summary.inputTokens, locale), output: formatTokens(summary.outputTokens, locale) })}
           />

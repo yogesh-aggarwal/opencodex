@@ -5,11 +5,12 @@ import { MAX_PARTITION_APP_KEYS, USAGE_APPS, USAGE_LEGACY_WIRES, usageAppKey } f
 export const MAX_HUB_USAGE_BYTES = 1024 * 1024;
 const count = z.number().finite().nonnegative();
 const label = z.string().min(1).max(2048).refine(value => !/[\x00-\x1f\x7f]/.test(value));
-const costs = { requests: count, totalTokens: count, estimatedCostUsd: count.optional() };
 const appCount = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
+const tokenCoverage = z.object({ measured: appCount, total: appCount }).refine(value => value.measured <= value.total);
+const costs = { requests: count, totalTokens: count, estimatedCostUsd: count.optional(), tokenCoverage: tokenCoverage.optional() };
 const apps = z.array(z.object({ client: z.enum(USAGE_APPS), name: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,39}$/).optional(),
   legacyWire: z.enum(USAGE_LEGACY_WIRES).optional(), requests: appCount, measuredRequests: appCount,
-  totalTokens: count, estimatedCostUsd: count.optional(), pricedRequests: appCount, unpricedRequests: appCount,
+  totalTokens: count, tokenCoverage: tokenCoverage.optional(), estimatedCostUsd: count.optional(), pricedRequests: appCount, unpricedRequests: appCount,
   shareRatio: count.max(1) })).max(MAX_PARTITION_APP_KEYS)
   .refine(rows => new Set(rows.map(usageAppKey)).size === rows.length);
 

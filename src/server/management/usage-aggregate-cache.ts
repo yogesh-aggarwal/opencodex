@@ -40,8 +40,11 @@ import {
   createApiKeyUsageAccumulator,
 } from "./api-key-usage";
 
+const USAGE_TOKEN_COVERAGE_CACHE_VERSION = 1;
+
 interface RetainedUsageAggregate {
   accumulator: UsageSummaryAccumulator;
+  tokenCoverageVersion: number;
   usageIncomplete: boolean;
   usageInvalidRows: boolean;
   revision: UsageLogRevision | null;
@@ -160,6 +163,7 @@ function makeRetainedAggregate(
 ): RetainedUsageAggregate {
   return {
     accumulator,
+    tokenCoverageVersion: USAGE_TOKEN_COVERAGE_CACHE_VERSION,
     usageIncomplete: scan.oversizedRows > 0,
     usageInvalidRows: scan.invalidRows > 0,
     revision: scan.revision,
@@ -226,6 +230,7 @@ function requiresRebuild(
   overlayVersion: number,
   timeZone: string,
 ): boolean {
+  if (state.tokenCoverageVersion !== USAGE_TOKEN_COVERAGE_CACHE_VERSION) return true;
   if (state.overlayVersion !== overlayVersion || state.timeZone !== timeZone) return true;
   if (state.identityKey !== usageLogIdentityKey(observed)) return true;
   if (!state.revision || !observed) return state.revision !== observed;
@@ -411,6 +416,7 @@ function filteredStateFrom(
 ): RetainedFilteredAggregate {
   return {
     accumulator,
+    tokenCoverageVersion: USAGE_TOKEN_COVERAGE_CACHE_VERSION,
     // Diagnostics describe the whole ledger, not the selected candidates: an invalid or
     // oversized row outside the filter still means the report is incomplete.
     usageIncomplete: snapshot.oversizedRows > 0,
@@ -436,6 +442,7 @@ function streamingStateFrom(
 ): RetainedFilteredAggregate {
   return {
     accumulator,
+    tokenCoverageVersion: USAGE_TOKEN_COVERAGE_CACHE_VERSION,
     usageIncomplete: scan.oversizedRows > 0,
     usageInvalidRows: scan.invalidRows > 0,
     revision: scan.revision,
@@ -656,6 +663,7 @@ async function refreshFilteredAggregate(
       const timeZone = currentTimeZone();
       const state = retainedFilteredAggregates.get(key);
       if (!state
+        || state.tokenCoverageVersion !== USAGE_TOKEN_COVERAGE_CACHE_VERSION
         || state.overlayVersion !== overlayVersion
         || state.timeZone !== timeZone
         || state.indexGeneration === null) {

@@ -1,4 +1,5 @@
 import { normalizeRecordedClient, normalizeUsageClientName, OPENVIKING_USAGE_CLIENTS } from "./client";
+import type { UsageTokenCoverage } from "./token-coverage";
 
 /** Closed report categories; an absent historical client is kept distinct. */
 const LEGACY_USAGE_APPS = ["codex", "claude_code", "claude_desktop", "grok", "opencode", "aside", "other", "unknown", "unclassified"] as const;
@@ -87,6 +88,7 @@ export interface UsageAppSummary extends UsageAppIdentity {
   requests: number;
   measuredRequests: number;
   totalTokens: number;
+  tokenCoverage?: UsageTokenCoverage;
   estimatedCostUsd?: number;
   pricedRequests: number;
   unpricedRequests: number;
@@ -96,7 +98,15 @@ export interface UsageAppSummary extends UsageAppIdentity {
 /** Per-partition key budget: every closed category and legacy wire, plus the named clients. */
 export const MAX_PARTITION_APP_KEYS = USAGE_APPS.length + USAGE_LEGACY_WIRES.length + MAX_USAGE_APP_NAMES;
 
-type AppTotals = { requests: number; measuredRequests: number; totalTokens: number; estimatedCostUsd: number; pricedRequests: number; unpricedRequests: number; unmeteredRequests: number };
+type AppTotals = { requests: number; measuredRequests: number; totalTokens: number; tokenCoverage?: UsageTokenCoverage; estimatedCostUsd: number; pricedRequests: number; unpricedRequests: number; unmeteredRequests: number };
+
+function mergeAppCoverage(
+  target: UsageTokenCoverage | undefined,
+  source: UsageTokenCoverage | undefined,
+): UsageTokenCoverage | undefined {
+  if (!target || !source) return undefined;
+  return { measured: target.measured + source.measured, total: target.total + source.total };
+}
 
 /** Report rows, biggest first; named clients past `MAX_USAGE_APP_NAMES` fold into plain unknown. */
 export function foldUsageAppRows(apps: ReadonlyMap<string, AppTotals>, totalTokens: number): UsageAppSummary[] {
@@ -108,13 +118,16 @@ export function foldUsageAppRows(apps: ReadonlyMap<string, AppTotals>, totalToke
     const into = merged.get(target);
     merged.set(target, into ? {
       requests: into.requests + app.requests, measuredRequests: into.measuredRequests + app.measuredRequests,
-      totalTokens: into.totalTokens + app.totalTokens, estimatedCostUsd: into.estimatedCostUsd + app.estimatedCostUsd,
+      totalTokens: into.totalTokens + app.totalTokens,
+      tokenCoverage: mergeAppCoverage(into.tokenCoverage, app.tokenCoverage),
+      estimatedCostUsd: into.estimatedCostUsd + app.estimatedCostUsd,
       pricedRequests: into.pricedRequests + app.pricedRequests, unpricedRequests: into.unpricedRequests + app.unpricedRequests,
       unmeteredRequests: into.unmeteredRequests + app.unmeteredRequests,
-    } : app);
+    } : { ...app, ...(app.tokenCoverage ? { tokenCoverage: { ...app.tokenCoverage } } : {}) });
   }
   return [...merged].map(([key, app]) => ({
     ...usageAppFromKey(key), requests: app.requests, measuredRequests: app.measuredRequests, totalTokens: app.totalTokens,
+    ...(app.tokenCoverage ? { tokenCoverage: app.tokenCoverage } : {}),
     ...(app.pricedRequests ? { estimatedCostUsd: app.estimatedCostUsd } : {}), pricedRequests: app.pricedRequests,
     unpricedRequests: app.unpricedRequests + app.unmeteredRequests,
     shareRatio: totalTokens === 0 ? 0 : Math.min(1, app.totalTokens / totalTokens),

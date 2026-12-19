@@ -6,6 +6,13 @@ const integer = (value: unknown) => typeof value === "number" && Number.isSafeIn
 const finite = (value: unknown) => typeof value === "number" && Number.isFinite(value) && value >= 0;
 const optional = (row: Record<string, unknown>, names: string[], check: (value: unknown) => boolean) => names.every(name => row[name] === undefined || check(row[name]));
 const numeric = (row: Record<string, unknown>, names: string[]) => names.every(name => integer(row[name]));
+const validCoverage = (value: unknown): boolean => {
+  if (!record(value)) return false;
+  const keys = Object.keys(value);
+  return keys.length === 2 && keys.includes("measured") && keys.includes("total")
+    && integer(value.measured) && integer(value.total) && (value.measured as number) <= (value.total as number);
+};
+const optionalCoverage = (row: Record<string, unknown>) => row.tokenCoverage === undefined || validCoverage(row.tokenCoverage);
 const appClients = new Set<string>(USAGE_APPS);
 
 function validApps(value: unknown): boolean {
@@ -18,6 +25,7 @@ function validApps(value: unknown): boolean {
       || !(row.legacyWire === undefined || (USAGE_LEGACY_WIRES as readonly unknown[]).includes(row.legacyWire))
       || !numeric(row, ["requests", "measuredRequests", "pricedRequests", "unpricedRequests"])
       || !finite(row.totalTokens) || !finite(row.shareRatio) || (row.shareRatio as number) > 1
+      || !optionalCoverage(row)
       || !(row.estimatedCostUsd === undefined && row.pricedRequests === 0 || finite(row.estimatedCostUsd))) return false;
     seen.add(usageAppKey(row as UsageAppIdentity));
     return true;
@@ -47,12 +55,14 @@ export function isUsageReport(value: unknown): value is UsageResponse {
     || !optional(summary, ["cacheReadInputTokens", "cacheCreationInputTokens", "cacheObservedInputTokens", "throughputOutputTokens", "throughputDurationMs"], finite)
     || !optional(summary, ["pricedRequests", "unpricedRequests", "unmeteredRequests", "throughputSamples", "attemptCount", "sends", "settledSends", "unresolvedSends", "spendRequests", "cacheObservedRequests", "cacheSynthesizedRequests", "cacheUnknownRequests"], integer)
     || !optional(summary, ["estimatedCostUsd", "throughputTokensPerSec"], finite)
+    || !optionalCoverage(summary)
     || !optional(value, ["legacyUnclassifiedRequests"], integer)) return false;
   if (!value.days.every(day => record(day) && typeof day.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(day.date)
-    && numeric(day, ["requests", "measuredRequests", "reportedRequests"]) && finite(day.totalTokens) && optional(day, ["estimatedCostUsd"], finite)
-    && Array.isArray(day.models) && day.models.every((model: unknown) => record(model) && typeof model.model === "string" && typeof model.provider === "string" && numeric(model, ["requests"]) && finite(model.totalTokens) && optional(model, ["attemptCount"], integer) && optional(model, ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "cacheObservedInputTokens"], finite)))) return false;
+    && numeric(day, ["requests", "measuredRequests", "reportedRequests"]) && finite(day.totalTokens) && optionalCoverage(day) && optional(day, ["estimatedCostUsd"], finite)
+    && Array.isArray(day.models) && day.models.every((model: unknown) => record(model) && typeof model.model === "string" && typeof model.provider === "string" && numeric(model, ["requests"]) && finite(model.totalTokens) && optionalCoverage(model) && optional(model, ["attemptCount"], integer) && optional(model, ["inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "cacheObservedInputTokens"], finite)))) return false;
   const validRow = (row: unknown, model: boolean) => record(row) && typeof row.provider === "string" && (!model || typeof row.model === "string")
     && numeric(row, ["requests", "measuredRequests", "reportedRequests", "estimatedRequests"]) && finite(row.totalTokens)
+    && optionalCoverage(row)
     && (!model || (finite(row.inputTokens) && finite(row.outputTokens)))
     && finite(row.shareRatio)
     && optional(row, ["inputTokens", "outputTokens", "cachedInputTokens", "cacheReadInputTokens", "cacheCreationInputTokens", "cacheObservedInputTokens"], finite)

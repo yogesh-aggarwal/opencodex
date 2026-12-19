@@ -241,6 +241,8 @@ export interface RequestLogContext extends DaybreakProgramFields, UpstreamErrorD
   /** Internal: client-facing selector written into response.model; never an upstream observation. */
   responseModelEcho?: string;
   usage?: OcxUsage;
+  /** Measured total from a response that reported no input/output split. Internal only. */
+  usageReportedTotalTokens?: number;
   usageLogInputTokens?: number;
   /**
    * The output ceiling this request may actually spend, for the durable spend reservation
@@ -1434,6 +1436,7 @@ function writeFinalRequestLog(
     logCtx.usageLogInputTokens,
     contextWindowForModel(logCtx.providerAdapter ?? logCtx.provider, logCtx.model),
     logCtx.localTerminalReason !== undefined,
+    logCtx.usageReportedTotalTokens,
   );
   const attempts = logCtx.attempts?.map(attempt => ({
     ...attempt,
@@ -1638,6 +1641,7 @@ function finalizedUsage(
   inputTokenEstimate: number | undefined,
   contextWindow: number | undefined,
   locallyAnswered = false,
+  reportedTotalTokens?: number,
 ): FinalizedUsageResult {
   // The ESTIMATE itself is capped at the model's context window (codex-router PR #140). The
   // combined value below keeps its max(inputTokens, estimate) behavior — a provider-reported
@@ -1646,6 +1650,11 @@ function finalizedUsage(
     && Number.isFinite(inputTokenEstimate)
     && inputTokenEstimate >= 0
     ? capEstimateAtContextWindow(inputTokenEstimate, contextWindow)
+    : undefined;
+  const reportedTotal = typeof reportedTotalTokens === "number"
+    && Number.isSafeInteger(reportedTotalTokens)
+    && reportedTotalTokens >= 0
+    ? reportedTotalTokens
     : undefined;
   const finalUsage = usageForFinalLog(adapter, usage, locallyAnswered);
   const usageFallback = !finalUsage && estimate !== undefined
@@ -1678,11 +1687,14 @@ function finalizedUsage(
             }
           : finalUsage)
       : usageFallback;
-  const totalTokens = usageTotalTokens(loggedUsage);
+  const usageTotal = usageTotalTokens(loggedUsage);
+  if (!loggedUsage && reportedTotal !== undefined) {
+    return { status: "reported", totalTokens: reportedTotal };
+  }
   return {
     status: usageStatusForFinalLog(loggedUsage),
     ...(loggedUsage ? { usage: loggedUsage } : {}),
-    ...(totalTokens !== undefined ? { totalTokens } : {}),
+    ...(usageTotal !== undefined ? { totalTokens: usageTotal } : {}),
   };
 }
 
