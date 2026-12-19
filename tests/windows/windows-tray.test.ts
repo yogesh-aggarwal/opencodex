@@ -54,6 +54,82 @@ const entry: WindowsTrayEntry = {
   opencodexHome: "C:\\사용자 공간\\%TEMP% ! ^ ( ) & 검증\\.opencodex",
 };
 
+type TrayLivenessSnapshot = {
+  online: boolean;
+  port: number;
+  proxyPid: number | null;
+  statusText: string;
+  notifyText: string;
+  icon: string | null;
+  safetyText: string;
+  startEnabled: boolean;
+  stopEnabled: boolean;
+  restartEnabled: boolean;
+  startupProbeLaunches: number;
+  serviceActionCalls: number;
+  pendingAction: string | null;
+  notificationCount: number;
+  lastNotification: { title?: string; text?: string } | null;
+};
+
+type TrayLivenessSyntheticResult = {
+  mode: string;
+  predicateCases: Record<string, { expected: boolean; actual: boolean }>;
+  stateCases: Record<string, TrayLivenessSnapshot>;
+  sequence: {
+    clientOnline: TrayLivenessSnapshot;
+    noReply: TrayLivenessSnapshot;
+    homeOnline: TrayLivenessSnapshot;
+  };
+  pendingRestart: {
+    existingPidAfterThreeSeconds: TrayLivenessSnapshot;
+    replacementWithStaleTarget: TrayLivenessSnapshot;
+    replacementWithRefreshedTarget: TrayLivenessSnapshot;
+  };
+};
+
+type TrayLivenessListenerResult = {
+  mode: string;
+  listener: TrayLivenessSnapshot;
+};
+
+function expectOnlineTraySnapshot(
+  snapshot: TrayLivenessSnapshot,
+  port: number,
+  pid: number,
+  icon = "warning-base",
+  safetyText = "Restart safety: unavailable",
+): void {
+  expect(snapshot).toMatchObject({
+    online: true,
+    port,
+    proxyPid: pid,
+    statusText: `Proxy: Online (port ${port})`,
+    notifyText: "opencodex: Online",
+    icon,
+    safetyText,
+    startEnabled: false,
+    stopEnabled: true,
+    restartEnabled: true,
+    serviceActionCalls: 0,
+  });
+}
+
+function expectOfflineTraySnapshot(snapshot: TrayLivenessSnapshot): void {
+  expect(snapshot).toMatchObject({
+    online: false,
+    proxyPid: null,
+    statusText: "Proxy: Offline",
+    notifyText: "opencodex: Offline",
+    icon: "offline-base",
+    safetyText: "Restart safety: start the proxy to inspect",
+    startEnabled: true,
+    stopEnabled: false,
+    restartEnabled: false,
+    serviceActionCalls: 0,
+  });
+}
+
 describe("Windows tray packaging and command safety", () => {
   test("owned-file temp cleanup forgets successful ACL memos and retains failed removals", () => {
     const root = mkdtempSync(join(tmpdir(), "ocx-tray-acl-"));
@@ -1019,5 +1095,258 @@ describe("Windows tray packaging and command safety", () => {
       removeTreeWithRetry(root);
     }
   });
+
+  test("Update-TrayState uses the extracted health predicate and clears failed polls", () => {
+    const source = readFileSync(repoPath("src", "tray", "windows-tray.ps1"), "utf8");
+    const updateStart = source.indexOf("function Update-TrayState");
+    const updateEnd = source.indexOf("$openItem.add_Click");
+    expect(updateStart).toBeGreaterThanOrEqual(0);
+    expect(updateEnd).toBeGreaterThan(updateStart);
+    const update = source.slice(updateStart, updateEnd);
+    expect(source).toContain("function Test-TrayHealthStatus");
+    expect(update).toContain("Test-TrayHealthStatus $health");
+    expect(update).not.toContain('$health.status -eq "ok"');
+    expect(update).toMatch(/\$script:online\s*=\s*\$statusOnline\s+-and\s+\$health\.service -eq "opencodex"\s+-and\s+\[int\]\$health\.port -eq \$script:port\s+-and\s+\$pidMatches/);
+    const pollStart = update.indexOf("Read-JsonUrl");
+    const predicateCall = update.indexOf("$statusOnline = Test-TrayHealthStatus", pollStart);
+    expect(pollStart).toBeGreaterThanOrEqual(0);
+    expect(predicateCall).toBeGreaterThan(pollStart);
+    expect(update.slice(pollStart, predicateCall)).toMatch(/catch\s*\{[\s\S]*?\$health = \$null/);
+    const onlineAt = update.indexOf("$script:online =");
+    const proxyPidAt = update.indexOf("$script:proxyPid = if ($script:online)");
+    expect(onlineAt).toBeGreaterThanOrEqual(0);
+    expect(proxyPidAt).toBeGreaterThan(onlineAt);
+  });
+
+  test("installed Windows tray copies the changed liveness script source", () => {
+    const script = readFileSync(repoPath("src", "tray", "windows-tray.ps1"), "utf8");
+    const tray = readFileSync(repoPath("src", "tray", "windows.ts"), "utf8");
+    expect(script).toContain("function Test-TrayHealthStatus");
+    expect(tray).toContain('join(import.meta.dir, "windows-tray.ps1")');
+    expect(tray).toContain("replaceWindowsTrayOwnedFile(entry.script, readFileSync(sourceScript))");
+  });
+
+  test.skipIf(process.platform !== "win32")("Windows tray exercises the real predicate, UI state, and restart replacement with synthetic JSON", () => {
+    const directory = mkdtempSync(join(tmpdir(), "ocx-tray-liveness-"));
+    try {
+      const targetPort = 45678;
+      const clientPid = 4242;
+      const homePid = 5151;
+      const replacementPid = 6161;
+      const clientHealth = { service: "opencodex", role: "client", version: "2.100.29", pid: clientPid, port: targetPort };
+      const homeHealth = { status: "ok", service: "opencodex", version: "2.100.29", pid: homePid, port: targetPort };
+      const replacementHealth = { service: "opencodex", role: "client", version: "2.100.29", pid: replacementPid, port: targetPort };
+      const predicateCases = [
+        { name: "homeOk", json: JSON.stringify(homeHealth), expected: true },
+        { name: "clientMissingStatus", json: JSON.stringify(clientHealth), expected: true },
+        { name: "nullHealth", json: "null", expected: false },
+        { name: "missingStatusAndRole", json: JSON.stringify({ service: "opencodex", pid: clientPid, port: targetPort }), expected: false },
+        { name: "missingStatusWrongRole", json: JSON.stringify({ service: "opencodex", role: "server", pid: clientPid, port: targetPort }), expected: false },
+        { name: "explicitNullStatusClient", json: JSON.stringify({ ...clientHealth, status: null }), expected: false },
+        { name: "emptyStatusClient", json: JSON.stringify({ ...clientHealth, status: "" }), expected: false },
+        { name: "errorStatusClient", json: JSON.stringify({ ...clientHealth, status: "error" }), expected: false },
+        { name: "arrayStatusClient", json: JSON.stringify({ ...clientHealth, status: ["ok"] }), expected: false },
+        { name: "multiArrayStatusClient", json: JSON.stringify({ ...clientHealth, status: ["ok", "ok"] }), expected: false },
+        { name: "nullRole", json: JSON.stringify({ service: "opencodex", role: null, pid: clientPid, port: targetPort }), expected: false },
+        { name: "arrayRole", json: JSON.stringify({ service: "opencodex", role: ["client"], pid: clientPid, port: targetPort }), expected: false },
+        { name: "numericStatus", json: JSON.stringify({ ...clientHealth, status: 1 }), expected: false },
+        { name: "caseInsensitiveOk", json: JSON.stringify({ ...homeHealth, status: "OK" }), expected: true },
+        { name: "caseInsensitiveRole", json: JSON.stringify({ ...clientHealth, role: "CLIENT" }), expected: true },
+      ];
+      const stateCases = [
+        { name: "clientOnlineMissingStartup", targetPort, targetPid: clientPid, healthJson: JSON.stringify(clientHealth) },
+        {
+          name: "clientOnlineAtRisk",
+          targetPort,
+          targetPid: clientPid,
+          healthJson: JSON.stringify(clientHealth),
+          startupHealthJson: JSON.stringify({ status: "at-risk", rebootSafe: false }),
+        },
+        {
+          name: "clientOnlineProtected",
+          targetPort,
+          targetPid: clientPid,
+          healthJson: JSON.stringify(clientHealth),
+          startupHealthJson: JSON.stringify({ status: "protected", rebootSafe: true }),
+        },
+        { name: "homeOnline", targetPort, targetPid: homePid, healthJson: JSON.stringify(homeHealth) },
+        { name: "wrongService", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, service: "other" }) },
+        { name: "stalePid", targetPort, targetPid: clientPid, healthJson: JSON.stringify(homeHealth) },
+        { name: "wrongPort", targetPort, targetPid: homePid, healthJson: JSON.stringify({ ...homeHealth, port: targetPort + 1 }) },
+        { name: "absentTargetPidClient", targetPort, targetPid: null, healthJson: JSON.stringify(clientHealth) },
+        { name: "absentTargetPidHome", targetPort, targetPid: null, healthJson: JSON.stringify(homeHealth) },
+        { name: "clientUnhealthyStatus", targetPort, targetPid: clientPid, healthJson: JSON.stringify({ ...clientHealth, status: "error" }) },
+        { name: "clientExplicitNullStatus", targetPort, targetPid: clientPid, healthJson: JSON.stringify({ ...clientHealth, status: null }) },
+        { name: "clientArrayStatus", targetPort, targetPid: clientPid, healthJson: JSON.stringify({ ...clientHealth, status: ["ok"] }) },
+        {
+          name: "missingStatusWrongRole",
+          targetPort,
+          targetPid: clientPid,
+          healthJson: JSON.stringify({ service: "opencodex", role: "server", pid: clientPid, port: targetPort }),
+        },
+      ];
+      const casesPath = join(directory, "cases.json");
+      const resultPath = join(directory, "result.json");
+      writeFileSync(casesPath, JSON.stringify({
+        targetPort,
+        clientPid,
+        homePid,
+        replacementPid,
+        predicateCases,
+        stateCases,
+        clientJson: JSON.stringify(clientHealth),
+        homeJson: JSON.stringify(homeHealth),
+        replacementJson: JSON.stringify(replacementHealth),
+      }));
+      const run = Bun.spawnSync([
+        windowsPowerShellPath(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+        "-File", helperPath("windows-tray-liveness-driver.ps1"),
+        "-TrayScriptPath", repoPath("src", "tray", "windows-tray.ps1"),
+        "-Mode", "Synthetic",
+        "-CasesPath", casesPath,
+        "-ResultPath", resultPath,
+      ], { stdout: "pipe", stderr: "pipe" });
+      expect(run.exitCode, run.stderr.toString()).toBe(0);
+      expect(existsSync(resultPath)).toBe(true);
+      const result = JSON.parse(readFileSync(resultPath, "utf8")) as TrayLivenessSyntheticResult;
+
+      for (const predicateCase of predicateCases) {
+        expect(result.predicateCases[predicateCase.name], predicateCase.name).toEqual({
+          expected: predicateCase.expected,
+          actual: predicateCase.expected,
+        });
+      }
+
+      const state = result.stateCases;
+      expectOnlineTraySnapshot(state.clientOnlineMissingStartup, targetPort, clientPid);
+      expect(state.clientOnlineMissingStartup.startupProbeLaunches).toBe(1);
+      expectOnlineTraySnapshot(state.clientOnlineAtRisk, targetPort, clientPid, "warning-base", "Restart safety: At risk");
+      expectOnlineTraySnapshot(state.clientOnlineProtected, targetPort, clientPid, "online-base", "Restart safety: Protected");
+      expectOnlineTraySnapshot(state.homeOnline, targetPort, homePid);
+      expectOfflineTraySnapshot(state.wrongService);
+      expectOfflineTraySnapshot(state.stalePid);
+      expectOfflineTraySnapshot(state.wrongPort);
+      expectOnlineTraySnapshot(state.absentTargetPidClient, targetPort, clientPid);
+      expectOnlineTraySnapshot(state.absentTargetPidHome, targetPort, homePid);
+      expectOfflineTraySnapshot(state.clientUnhealthyStatus);
+      expectOfflineTraySnapshot(state.clientExplicitNullStatus);
+      expectOfflineTraySnapshot(state.clientArrayStatus);
+      expectOfflineTraySnapshot(state.missingStatusWrongRole);
+
+      expect(result.sequence.clientOnline).toMatchObject({
+        online: true,
+        port: targetPort,
+        proxyPid: clientPid,
+        statusText: `Proxy: Online (port ${targetPort})`,
+        serviceActionCalls: 0,
+      });
+      expectOfflineTraySnapshot(result.sequence.noReply);
+      expect(result.sequence.noReply.port).toBe(targetPort);
+      expect(result.sequence.homeOnline).toMatchObject({
+        online: true,
+        port: targetPort,
+        proxyPid: homePid,
+        statusText: `Proxy: Online (port ${targetPort})`,
+        serviceActionCalls: 0,
+      });
+      expect(result.sequence.homeOnline.proxyPid).not.toBe(clientPid);
+
+      const pending = result.pendingRestart;
+      expect(pending.existingPidAfterThreeSeconds).toMatchObject({
+        online: true,
+        proxyPid: clientPid,
+        pendingAction: "Restart Proxy",
+        notificationCount: 0,
+        serviceActionCalls: 0,
+      });
+      expect(pending.replacementWithStaleTarget).toMatchObject({
+        online: false,
+        proxyPid: null,
+        pendingAction: "Restart Proxy",
+        notificationCount: 0,
+        serviceActionCalls: 0,
+      });
+      expect(pending.replacementWithRefreshedTarget).toMatchObject({
+        online: true,
+        proxyPid: replacementPid,
+        pendingAction: null,
+        notificationCount: 1,
+        serviceActionCalls: 0,
+        lastNotification: { title: "opencodex", text: "Restart Proxy completed." },
+      });
+    } finally {
+      removeTreeWithRetry(directory);
+    }
+  }, { timeout: SPAWN_BUDGET_MS });
+
+  test.skipIf(process.platform !== "win32")("Windows tray shows connected-client and Home health as online through a disposable listener", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "ocx-tray-liveness-listener-"));
+    const codexHome = join(directory, "codex");
+    const openCodexHome = join(directory, "opencodex");
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(openCodexHome, { recursive: true });
+    let healthBody: Record<string, unknown> = {};
+    let server: ReturnType<typeof Bun.serve> | undefined;
+    try {
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch: request => {
+          if (new URL(request.url).pathname === "/healthz") return Response.json(healthBody);
+          return new Response("not found", { status: 404 });
+        },
+      });
+      const port = server.port;
+      writeFileSync(
+        join(openCodexHome, "runtime-port.json"),
+        JSON.stringify({ port, hostname: "127.0.0.1", pid: process.pid }),
+      );
+      const runListener = async (name: string, body: Record<string, unknown>): Promise<TrayLivenessSnapshot> => {
+        healthBody = body;
+        const resultPath = join(directory, `${name}.json`);
+        const child = Bun.spawn([
+          windowsPowerShellPath(), "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+          "-File", helperPath("windows-tray-liveness-driver.ps1"),
+          "-TrayScriptPath", repoPath("src", "tray", "windows-tray.ps1"),
+          "-Mode", "Listener",
+          "-ResultPath", resultPath,
+          "-OpenCodexHome", openCodexHome,
+          "-CodexHome", codexHome,
+        ], { stdout: "pipe", stderr: "pipe" });
+        const stdoutPromise = new Response(child.stdout).text();
+        const stderrPromise = new Response(child.stderr).text();
+        const finished = await Promise.race([
+          Promise.all([stdoutPromise, stderrPromise, child.exited])
+            .then(([stdout, stderr, exitCode]) => ({ stdout, stderr, exitCode })),
+          Bun.sleep(30_000).then(() => null),
+        ]);
+        if (!finished) {
+          try { child.kill(); } catch { /* already exited */ }
+          await Bun.sleep(500);
+          expect(false, `${name}: liveness listener driver hung for 30s`).toBe(true);
+          throw new Error(`${name}: liveness listener driver timed out`);
+        }
+        const { stdout, stderr, exitCode } = finished;
+        expect(exitCode, `${name}: exit=${exitCode} stdout=${stdout.slice(0, 500)} stderr=${stderr.slice(0, 500)}`).toBe(0);
+        expect(existsSync(resultPath), `${name}: missing ${resultPath}`).toBe(true);
+        return (JSON.parse(readFileSync(resultPath, "utf8")) as TrayLivenessListenerResult).listener;
+      };
+
+      const client = await runListener("client", {
+        service: "opencodex", role: "client", version: "2.100.29", pid: process.pid, port,
+      });
+      expectOnlineTraySnapshot(client, port, process.pid);
+      expect(client.startupProbeLaunches).toBe(1);
+
+      const home = await runListener("home", {
+        status: "ok", service: "opencodex", version: "2.100.29", pid: process.pid, port,
+      });
+      expectOnlineTraySnapshot(home, port, process.pid);
+      expect(home.startupProbeLaunches).toBe(1);
+    } finally {
+      if (server) await server.stop(true);
+      removeTreeWithRetry(directory);
+    }
+  }, { timeout: SPAWN_BUDGET_MS });
 });
 import { ManagementRequest as Request } from "../helpers/management-auth";

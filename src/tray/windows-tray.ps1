@@ -527,14 +527,32 @@ function Complete-PendingAction([bool]$Success) {
   }
 }
 
+function Test-TrayHealthStatus {
+  param($Health)
+  if ($null -eq $Health -or $Health -is [array]) { return $false }
+  $statusProperty = $Health.PSObject.Properties["status"]
+  if ($null -ne $statusProperty) {
+    return ($statusProperty.Value -is [string]) -and ($statusProperty.Value -eq "ok")
+  }
+  $roleProperty = $Health.PSObject.Properties["role"]
+  if ($null -eq $roleProperty) { return $false }
+  return ($roleProperty.Value -is [string]) -and ($roleProperty.Value -eq "client")
+}
+
 function Update-TrayState {
   $target = Read-ListenTarget
   $script:port = [int]$target.port
   $health = $null
   $origin = "http://$($target.host):$($script:port)"
-  try { $health = Read-JsonUrl "$origin/healthz" } catch { }
+  try {
+    $health = Read-JsonUrl "$origin/healthz"
+  } catch {
+    # A failed poll is not a health response; clear it so no previous tick survives.
+    $health = $null
+  }
+  $statusOnline = Test-TrayHealthStatus $health
   $pidMatches = $null -eq $target.pid -or [int]$target.pid -eq [int]$health.pid
-  $script:online = $null -ne $health -and $health.status -eq "ok" -and $health.service -eq "opencodex" -and [int]$health.port -eq $script:port -and $pidMatches
+  $script:online = $statusOnline -and $health.service -eq "opencodex" -and [int]$health.port -eq $script:port -and $pidMatches
   $script:proxyPid = if ($script:online) { [int]$health.pid } else { $null }
   $cameOnline = $script:online -and -not $script:wasOnline
   $script:wasOnline = $script:online

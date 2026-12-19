@@ -1449,6 +1449,11 @@ proxy controls. `start` and `stop` control the icon only; use its menu to contro
 `--no-start` applies to `install` and installs the tray without launching it immediately.
 Deprecated: the OpenCodex desktop app provides the tray on Windows, macOS, and Linux; `ocx tray`
 remains for installs without the desktop app.
+On Windows, the tray also reports a healthy connected Remote Link Child listener as Online when its local
+health response reports `role: "client"` without `status`; the Stop and Restart controls are enabled for
+that state too. This only proves the local listener answers, not that the upstream Home connection is
+healthy. Ordinary proxy and Home health still requires `status: "ok"`, and missing restart-safety
+diagnostics still select the warning icon independently.
 When a newer package version is known, the tray adds a blue dot to its online, warning, or offline icon and shows **Update available**. The tray checks its local cached badge about once a minute; stale or unavailable results remove the dot. The menu item opens the dashboard, where you can start the package update. It does not install automatically.
 
 ## Dashboard
