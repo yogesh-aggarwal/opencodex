@@ -68,6 +68,13 @@ receipt. The selected WebSocket executor captures recovery admission for a proxy
 Auto observes the model and tier on each accepted create, including continuations and recovery.
 On HTTP fallback the [sent model and tier](../providers/jev-decision.md#loaded-advisory-quota) stay bound
 through turn-state redemption and input slimming only when each replacement matches the outgoing body.
+The opt-in canonical pooled-Codex WebSocket cooldown is consulted before any socket is acquired:
+when its HTTP preference is active, the turn takes the ordinary HTTP path with the complete body
+(never a WebSocket delta or a retained prefix), while a probe or normal WebSocket attempt keeps
+incremental upload and cache-miss recovery unchanged. Incremental continuations, active native steering/injection
+operations and non-viable HTTP bodies bypass the cooldown rather than being redirected; an initial
+turn that could attach native control remains eligible for HTTP preference, so its steering and
+injection are unavailable while that preference is active.
 
 `src/server/management/system-routes.ts` exposes content-free send/reference byte counters.
 They compare WS JSON frames with full JSON, not compressed HTTP or interface billing.

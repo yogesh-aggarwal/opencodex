@@ -384,5 +384,8 @@
   "ws-steering-stability.test.ts": "responses",
   "ws-upstream-reuse.test.ts": "responses",
   "ws-upstream-socks5.test.ts": "responses",
-  "ws-upstream.test.ts": "responses"
+  "ws-upstream.test.ts": "responses",
+  "codex-ws-cooldown.test.ts": "responses",
+  "ws-upstream-cooldown.test.ts": "responses",
+  "ws-upstream-cooldown-dispatch.test.ts": "responses"
 }

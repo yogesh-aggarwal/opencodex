@@ -132,6 +132,7 @@ function repostedProvider(row: ProviderRow): Record<string, unknown> {
     if (row[key] !== undefined) provider[key] = row[key];
   }
   if (row.upstreamWebsocket !== undefined) provider.upstreamWebsocket = row.upstreamWebsocket;
+  if (row.upstreamWebsocketCooldown !== undefined) provider.upstreamWebsocketCooldown = row.upstreamWebsocketCooldown;
   return provider;
 }
 
@@ -168,6 +169,71 @@ describe("provider upstream WebSocket reporting (#5704)", () => {
       const reposted = await postProvider(request, "openai", repostedProvider(row));
       expect(reposted?.status).toBe(200);
       expect(loadConfig().providers.openai?.upstreamWebsocket).toBe(false);
+    });
+  });
+
+  test("canonical openai upstreamWebsocketCooldown round-trips full POST true/false/invalid and PATCH", async () => {
+    const stored = makeConfig();
+    stored.providers.openai = { ...canonicalDirect, upstreamWebsocketCooldown: true };
+    saveConfig(stored);
+    expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(true);
+    stored.providers.openai = { ...canonicalDirect, upstreamWebsocketCooldown: false };
+    saveConfig(stored);
+    expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(false);
+
+    saveConfig(makeConfig());
+    const liveConfig = loadConfig();
+    await withRequest(liveConfig, async (request) => {
+      for (const enabled of [true, false]) {
+        const created = await postProvider(request, "openai", { ...canonicalDirect, upstreamWebsocketCooldown: enabled });
+        expect(created?.status).toBe(200);
+        expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(enabled);
+        expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(enabled);
+        const row = await providerRow(request, "openai");
+        expect(row.upstreamWebsocketCooldown).toBe(enabled);
+      }
+
+      const invalidPost = await postProvider(request, "openai", {
+        ...canonicalDirect, upstreamWebsocketCooldown: "true",
+      });
+      expect(invalidPost?.status).toBe(400);
+      expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(false);
+      expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(false);
+
+      const patched = await request("/api/providers?name=openai", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ upstreamWebsocketCooldown: true }),
+      });
+      expect(patched?.status).toBe(200);
+      expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(true);
+      expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(true);
+      expect((await providerRow(request, "openai")).upstreamWebsocketCooldown).toBe(true);
+
+      const omitted = await postProvider(request, "openai", { ...canonicalDirect });
+      expect(omitted?.status).toBe(200);
+      expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(true);
+      expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(true);
+
+      const invalidPatch = await request("/api/providers?name=openai", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ upstreamWebsocketCooldown: "false" }),
+      });
+      expect(invalidPatch?.status).toBe(400);
+      expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(true);
+
+      const falsePost = await postProvider(request, "openai", { ...canonicalDirect, upstreamWebsocketCooldown: false });
+      expect(falsePost?.status).toBe(200);
+      expect(liveConfig.providers.openai?.upstreamWebsocketCooldown).toBe(false);
+      expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(false);
+
+      const reposted = await postProvider(request, "openai", repostedProvider(await providerRow(request, "openai")));
+      expect(reposted?.status).toBe(200);
+      expect(loadConfig().providers.openai?.upstreamWebsocketCooldown).toBe(false);
+
+      const upstreamTrue = await postProvider(request, "openai", { ...canonicalDirect, upstreamWebsocket: true });
+      expect(upstreamTrue?.status).toBe(400);
     });
   });
 

@@ -643,6 +643,14 @@ export interface OcxProviderConfig {
    */
   upstreamWebsocket?: boolean;
   /**
+   * Opt-in process-local transport cooldown for canonical pooled Codex only. After two distinct
+   * qualifying upstream WebSocket disconnects inside a rolling 300 seconds, later pool turns on
+   * the same opaque account, canonical destination and effective egress prefer HTTP/SSE for
+   * 120 seconds, then probe one WebSocket exchange. Default off; explicit `upstreamWebsocket:
+   * false` still wins, and active steering/injection or WS-only continuations keep WebSocket.
+   */
+  upstreamWebsocketCooldown?: boolean;
+  /**
    * Google only. When `false`, the AI Studio (direct) path sends Gemini Flash ids
    * unchanged to the wire instead of applying the `-tiered` suffix (`gemini-3.7-flash`
    * -> `gemini-3.7-flash-tiered`). Set this to `false` when the configured upstream still

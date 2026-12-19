@@ -999,6 +999,12 @@ export function providerManagementConfigError(
       if (raw.upstreamWebsocket !== false) return "provider openai upstreamWebsocket must be false or omitted";
       delete canonicalCandidate.upstreamWebsocket;
     }
+    if (raw.upstreamWebsocketCooldown !== undefined) {
+      if (typeof raw.upstreamWebsocketCooldown !== "boolean") {
+        return "provider openai upstreamWebsocketCooldown must be a boolean";
+      }
+      delete canonicalCandidate.upstreamWebsocketCooldown;
+    }
     const canonical = seed && (options?.allowOperatorOverlays
       ? matchesCanonicalProviderSeed(canonicalCandidate, seed)
       : sameCanonicalProviderSeed(canonicalCandidate, seed));
@@ -1273,6 +1279,7 @@ const PROVIDER_CONFIG_FIELD_POLICY = {
   noProxy: "editor",
   upstreamHttpVersion: "editor",
   upstreamWebsocket: "editor",
+  upstreamWebsocketCooldown: "editor",
   directGeminiWireRenames: "editor",
   googleToolSchemaPolicy: "editor",
   disabled: "editor",

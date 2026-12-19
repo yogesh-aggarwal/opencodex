@@ -2,6 +2,11 @@ import { slimOutboundCodexHistory } from "./history-slim";
 import type { PhysicalSendRecovery } from "../../lib/request-execution-budget";
 import type { NativeResponseControl } from "./native-response-control";
 import { codexWsCallerKey, codexWsIncrementalUploadEnabled } from "./codex-ws-incremental";
+import {
+  decideCodexWsCooldown,
+  type CodexWsCooldownAttempt,
+  type CodexWsCooldownSubmission,
+} from "./codex-ws-cooldown";
 import { PROVIDER_HEADER_DEADLINE as HEADER_DEADLINE, type ProviderHeaderDeadline as HeaderDeadline } from "../../lib/provider-admission-wait";
 import type { CodexWsPreOutputRefusalHold } from "./codex-ws-wire";
 import type { Server } from "bun";
@@ -399,6 +404,14 @@ export interface ProviderFetchOptions {
    * route decision), so a request that failover moves to another account takes that account's route.
    */
   account?: () => PoolAccountRoute | undefined;
+  /**
+   * Actual selected pool-account id for the opt-in Codex WebSocket cooldown. Read independently
+   * of `account`, because an account with no explicit egress route still qualifies on the
+   * inherited/direct route. Null or unavailable bypasses the policy.
+   */
+  codexPoolAccountId?: () => string | null | undefined;
+  /** Per-logical-submission route decisions shared across internal retries of one request. */
+  codexWsCooldownSubmission?: CodexWsCooldownSubmission;
   /** Revalidate/rebuild a queued request at its physical send boundary, after pacing. */
   dispatchOverride?: (input: Parameters<typeof globalThis.fetch>[0], init: RequestInit, execute: typeof globalThis.fetch,
     reacquirePacing?: (provider: OcxProviderConfig, modelId?: string) => Promise<void>) => Promise<Response>;
@@ -558,6 +571,16 @@ export function providerFetch(
         warnEgressWebsocketDowngradeOnce(providerName, describeProviderEgressForLog(egress));
         return httpFetch(input, init, reacquirePacing);
       }
+      let cooldownAttempt: CodexWsCooldownAttempt | undefined;
+      if (provider.upstreamWebsocketCooldown === true
+        && !(options.nativeControl && (options.nativeControl.attached || options.nativeControl.relayActive))) {
+        const decision = decideCodexWsCooldown({
+          provider, providerName, url: input, accountId: options.codexPoolAccountId?.(),
+          egress, explicitWsProxy, body: init.body, submission: options.codexWsCooldownSubmission,
+        });
+        if (decision?.transport === "https") return httpFetch(input, init, reacquirePacing);
+        cooldownAttempt = decision?.transport === "wss" ? decision.attempt : undefined;
+      }
       // The fallback has to be the same HTTP fetch the non-WS branch would have
       // used, protocol pin included: a WS turn that falls back is serving the
       // request over HTTP, and dropping the provider's `upstreamHttpVersion`
@@ -583,18 +606,28 @@ export function providerFetch(
         if (!slimmed || slimmed === wsInit) return wsInit;
         return { ...slimmed, ...httpObservation(wsInit, slimmed) };
       };
-      const wsSend = codexWsExecutor((url: Parameters<typeof globalThis.fetch>[0], wsInit?: RequestInit) => codexWsUpstreamFetch(String(url),
-        { ...finalWsInit(url, wsInit ?? init), [TURN_STATE_BINDING_INIT]: turnStateBinding(providerName, sendHeaders(wsInit ?? init)) } as RequestInit,
-        fallback, runtime, options.onCodexWsQuota, options.beforeDispatch, options.nativeControl,
-        async () => { (await waitForPacing(init.signal ?? undefined))?.release(); }, notifyOnce, options.preOutputRefusalHold,
-        options.onContinuationDispatch, explicitWsProxy, options.codexWsCaller,
-        async (send, estimatedInputTokens) => recoverPhysicalSend ? recoverPhysicalSend(async dispatch => {
-          // The recovery frame is a fresh physical start: its own permit (#8149 send ceiling)
-          // is claimed first, then the replay guard records the full frame that left (#8453).
-          recoveryDispatch = body => { dispatch(); options.onRecoveryPhysicalDispatch?.(body); };
-          try { await send(); } finally { recoveryDispatch = undefined; }
-        }, estimatedInputTokens) : false, options.providerName, observe && ((serviceTier, model) => observe({ serviceTier, model }))),
-        { provider, http: markEgressTransparentExecutor(fallback) });
+      const wsSend = codexWsExecutor((url: Parameters<typeof globalThis.fetch>[0], wsInit?: RequestInit) => {
+        try {
+          const pending = codexWsUpstreamFetch(String(url),
+            { ...finalWsInit(url, wsInit ?? init), [TURN_STATE_BINDING_INIT]: turnStateBinding(providerName, sendHeaders(wsInit ?? init)) } as RequestInit,
+            fallback, runtime, options.onCodexWsQuota, options.beforeDispatch, options.nativeControl,
+            async () => { (await waitForPacing(init.signal ?? undefined))?.release(); }, notifyOnce, options.preOutputRefusalHold,
+            options.onContinuationDispatch, explicitWsProxy, options.codexWsCaller,
+            async (send, estimatedInputTokens) => recoverPhysicalSend ? recoverPhysicalSend(async dispatch => {
+              // The recovery frame is a fresh physical start: its own permit (#8149 send ceiling)
+              // is claimed first, then the replay guard records the full frame that left (#8453).
+              recoveryDispatch = body => { dispatch(); options.onRecoveryPhysicalDispatch?.(body); };
+              try { await send(); } finally { recoveryDispatch = undefined; }
+            }, estimatedInputTokens) : false, options.providerName, observe && ((serviceTier, model) => observe({ serviceTier, model })),
+            cooldownAttempt);
+          return cooldownAttempt
+            ? pending.catch(error => { cooldownAttempt?.settleNeutral(); throw error; })
+            : pending;
+        } catch (error) {
+          cooldownAttempt?.settleNeutral();
+          throw error;
+        }
+      }, { provider, http: markEgressTransparentExecutor(fallback) });
       // A WS frame is a physical send like any other, so it runs the same override: that is where a
       // key-auth send is committed to its attempt row and the send budget is rebound to the
       // credential that left. Without it a key-auth WS turn logged `sendCount: 0`.
@@ -602,7 +635,19 @@ export function providerFetch(
       // Share the same one-shot notification with that boundary and the WS/HTTP fallback.
       if (!options.dispatchOverride) return wsSend(input, init);
       const dispatchInit = { ...init, ...httpObservation(init), [PHYSICAL_DISPATCH]: notifyOnce };
-      return options.dispatchOverride(input, dispatchInit, wsSend, reacquirePacing);
+      let wsExecuted = false;
+      const execute = (url: Parameters<typeof globalThis.fetch>[0], overrideInit?: RequestInit) => {
+        wsExecuted = true;
+        return wsSend(url, overrideInit);
+      };
+      try {
+        const response = await options.dispatchOverride(input, dispatchInit, execute as typeof globalThis.fetch, reacquirePacing);
+        if (!wsExecuted) cooldownAttempt?.settleNeutral();
+        return response;
+      } catch (error) {
+        if (!wsExecuted) cooldownAttempt?.settleNeutral();
+        throw error;
+      }
     }
     return httpFetch(input, init, reacquirePacing);
   };

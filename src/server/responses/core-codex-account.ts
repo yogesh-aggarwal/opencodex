@@ -108,6 +108,7 @@ import { codexAuthContextLogLabel } from "../../codex/account-label";
 import { reserveWorkflowSend, workflowSendCeilingReached } from "../../lib/workflow-budget";
 import { currentWorkflowBudgetPolicy } from "../../lib/workflow-budget-config";
 import type { ResponsesTerminalStatus } from "../../bridge";
+import type { CodexWsCooldownSubmission } from "./codex-ws-cooldown";
 
 export function sidecarOutcomeRecorder(
   config: OcxConfig,
@@ -580,6 +581,8 @@ export interface CodexPoolAccountRetryArgs {
   stream: boolean;
   /** Keep a buffered canonical client on HTTP/SSE after moving to another Pool account. */
   httpOnly?: boolean;
+  /** Per-logical-request transport decision cache for the opt-in WebSocket cooldown. */
+  codexWsCooldownSubmission?: CodexWsCooldownSubmission;
   /** Pre-output refusal hold for the alternate's WebSocket send (#6969); the caller restores. */
   preOutputRefusalHold?: CodexWsPreOutputRefusalHold;
   onPhysicalSend?: (request: AdapterRequest, body: BodyInit | null | undefined) => void;
@@ -1145,6 +1148,8 @@ export async function retryCodexPoolOnAlternateAccount(
             connectMs,
             stream,
             providerFetch(retryProvider, options.codexWsRuntimeIdentity, { account: () => codexPoolAccountEgressRoute(config, retryAuthCtx),
+              codexPoolAccountId: () => codexLogAccountId(retryAuthCtx),
+              codexWsCooldownSubmission: args.codexWsCooldownSubmission,
               httpOnly,
               providerName: route.providerName,
               modelId: route.modelId,
@@ -1377,6 +1382,7 @@ export async function rotateCodexPoolOnRefusals(args: {
   connectMs: number;
   stream: boolean;
   httpOnly: boolean;
+  codexWsCooldownSubmission?: CodexWsCooldownSubmission;
   preOutputRefusalHold: () => CodexWsPreOutputRefusalHold | undefined;
   observeModelDenial: (response: Response, authCtx: Extract<CodexAuthContext, { kind: "pool" | "main-pool" }>) => Promise<unknown>;
   onPhysicalSend: CodexPoolAccountRetryArgs["onPhysicalSend"];
@@ -1428,6 +1434,7 @@ export async function rotateCodexPoolOnRefusals(args: {
         connectMs: args.connectMs,
         stream: args.stream,
         httpOnly: args.httpOnly,
+        codexWsCooldownSubmission: args.codexWsCooldownSubmission,
         preOutputRefusalHold: args.preOutputRefusalHold(),
         onPhysicalSend: args.onPhysicalSend,
         onResponse: args.onResponse,

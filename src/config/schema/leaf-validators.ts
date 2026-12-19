@@ -460,6 +460,7 @@ export const providerConfigSchema = z.object({
   // the transport: omitted keeps the upstream WebSocket on eligible turns, explicit
   // `false` sends streaming turns over HTTP/SSE, and provider management rejects `true`.
   upstreamWebsocket: z.boolean().optional(),
+  upstreamWebsocketCooldown: z.boolean().optional(),
   directGeminiWireRenames: z.boolean().optional(),
   googleToolSchemaPolicy: z.enum(["compatible", "reject-lossy"]).optional(),
   noStructuredOutputModels: z.array(z.string().min(1))

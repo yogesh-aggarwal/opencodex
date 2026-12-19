@@ -119,7 +119,9 @@ import {
   PoolPreOutputRefusals,
   subscriptionPreOutputRefusalHold,
   codexPoolAccountEgressRoute,
+  codexLogAccountId,
 } from "./core-codex-account";
+import { createCodexWsCooldownSubmission, type CodexWsCooldownSubmission } from "./codex-ws-cooldown";
 import { codexAuthContextLogLabel } from "../../codex/account-label";
 import { codexWsSocketDeathStage, isCodexWsUpstreamResponse } from "./codex-ws-wire";
 import { codexWsReceiptMode, capturePhysicalSendRecovery } from "./codex-ws-send-accounting";
@@ -280,6 +282,8 @@ export async function preparePassthroughExchange(
   const { config, logCtx, options, req } = requestContext;
   // Read at each physical send: failover may move this request to another pool account.
   const accountRoute = () => codexPoolAccountEgressRoute(config, admissionState.authCtx);
+  const codexPoolAccountId = () => codexLogAccountId(admissionState.authCtx); let codexWsCooldownSubmission: CodexWsCooldownSubmission | undefined;
+  const cooldownSubmissionFor = (provider: { upstreamWebsocketCooldown?: boolean }) => provider.upstreamWebsocketCooldown === true ? codexWsCooldownSubmission ??= createCodexWsCooldownSubmission() : undefined;
   const codexWsCaller = codexWsAdmittedCaller(options.replayPrincipal, () => resolveContextPrincipal(req, config, options.admission));
   const {
     route,
@@ -1060,7 +1064,7 @@ export async function preparePassthroughExchange(
             headers: request.headers,
             body: request.body,
           }, recovery), upstream.signal, sendConnectMs(), upstreamRequestsStream,
-            providerFetch(route.provider, options.codexWsRuntimeIdentity, { account: accountRoute,
+            providerFetch(route.provider, options.codexWsRuntimeIdentity, { account: accountRoute, codexPoolAccountId, codexWsCooldownSubmission: cooldownSubmissionFor(route.provider),
               httpOnly: canonicalBufferedJson, codexWsCaller, captureCodexWsRecovery: capturePhysicalSendRecovery, onRecoveryPhysicalDispatch: recordPhysicalSend(),
               nativeControl: nativeResponseControlEligible(route.provider, options.nativeControl) && options.inboundTransport === "websocket" && !options.comboAttempt
                 && responseEffects.plaintextV2AgentMessageToolNames.size === 0
@@ -1143,6 +1147,7 @@ export async function preparePassthroughExchange(
           method: request.method, headers: request.headers, body: request.body,
         }, recovery), upstream.signal, sendConnectMs(), upstreamRequestsStream,
           providerFetch(route.provider, options.codexWsRuntimeIdentity, { account: accountRoute,
+            codexPoolAccountId, codexWsCooldownSubmission: cooldownSubmissionFor(route.provider),
             httpOnly: canonicalBufferedJson, codexWsCaller, captureCodexWsRecovery: capturePhysicalSendRecovery, onRecoveryPhysicalDispatch: recordPhysicalSend(() => commit(request, adapter)),
             nativeControl: nativeResponseControlEligible(route.provider, options.nativeControl) && options.inboundTransport === "websocket" && !options.comboAttempt
               && responseEffects.plaintextV2AgentMessageToolNames.size === 0 ? options.nativeControl : undefined,
@@ -1238,6 +1243,7 @@ export async function preparePassthroughExchange(
               body: request.body,
             }, innerRecovery), upstream.signal, sendConnectMs(), upstreamRequestsStream,
               providerFetch(route.provider, options.codexWsRuntimeIdentity, { account: accountRoute,
+                codexPoolAccountId, codexWsCooldownSubmission: cooldownSubmissionFor(route.provider),
                 httpOnly: canonicalBufferedJson, codexWsCaller, captureCodexWsRecovery: capturePhysicalSendRecovery, onRecoveryPhysicalDispatch: recordPhysicalSend(),
                 nativeControl: nativeResponseControlEligible(route.provider, options.nativeControl) && options.inboundTransport === "websocket" && !options.comboAttempt
                   && responseEffects.plaintextV2AgentMessageToolNames.size === 0
@@ -1623,6 +1629,7 @@ export async function preparePassthroughExchange(
               body: request.body,
             }, recovery), upstream.signal, sendConnectMs(), upstreamRequestsStream,
               providerFetch(route.provider, options.codexWsRuntimeIdentity, { account: accountRoute,
+                codexPoolAccountId, codexWsCooldownSubmission: cooldownSubmissionFor(route.provider),
                 httpOnly: canonicalBufferedJson, codexWsCaller, captureCodexWsRecovery: capturePhysicalSendRecovery, onRecoveryPhysicalDispatch: recordPhysicalSend(),
                 nativeControl: nativeResponseControlEligible(route.provider, options.nativeControl) && options.inboundTransport === "websocket" && !options.comboAttempt
                   && responseEffects.plaintextV2AgentMessageToolNames.size === 0
@@ -1682,6 +1689,7 @@ export async function preparePassthroughExchange(
       connectMs,
       stream: upstreamRequestsStream,
       httpOnly: canonicalBufferedJson,
+      codexWsCooldownSubmission: cooldownSubmissionFor(route.provider),
       preOutputRefusalHold,
       observeModelDenial: (response, authCtx) => observePassthroughCodexModelDenial(response, authCtx, route.modelId, parsed.modelId, options.abortSignal),
       onPhysicalSend: (retryRequest, body) => {
